@@ -13,6 +13,7 @@ All notable changes to this project are documented here.
 - EDI input model (`include/synwave/edi.hpp`, documented in `docs/ARCHITECTURE.md`, settings in `docs/examples/edi.conf`): strict reader of the AF layer (sync, length, sequence, version, CRC-16) and of the TAG items of a frame (protocol, DETI, sub-channel streams), with named rejection reasons, limits on size and item count, and a stream reader that checks the sequence numbers. All limits come from the configuration text.
 - Synthetic EDI frame generator (`include/synwave/edi_synth.hpp`): valid frames from a few parameters, building blocks for invalid ones and a seeded random generator.
 - Host tests for the EDI input (`tests/test_edi.cpp`): valid frames read back, every kind of rejection, every cut and every flipped bit of a frame rejected, seeded fuzzing, sequence handling and the settings text.
+- Host tests for the limits and failure cases of the EDI input (`tests/test_edi_limits.cpp`): exact payload-size and item-count limits, the order of the AF checks, the edges of the version fields, empty and truncated items, DETI variants, sub-channel decoding and the 64-stream edge, stream reader resynchronisation, settings text edge cases (line ends, repeated keys, all-or-nothing on error) and seeded fuzzing with a valid CRC. The item layout is the project's own model and still has to be compared with the published EDI specification; nothing is checked against a real stream.
 
 ### Changed
 
