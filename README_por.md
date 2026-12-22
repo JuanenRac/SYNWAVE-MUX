@@ -60,16 +60,24 @@ O SYNWAVE é um projeto de emissor e excitador digital FM (87-108 MHz) e DAB (17
 
 Recebe as tramas do SYNWAVE-ENCODER. A divisão do multiplex FM e dos dados com a FPGA ainda não está decidida.
 
+### Âmbito do primeiro passo de laboratório
+
+Apenas FM, uma portadora, sem amplificador de potência. O SYNWAVE-MUX constrói o composto FM (MPX) e os dados RDS; o SYNWAVE-ENCODER apenas prepara o áudio e a sinalização de serviços. Tudo corre num computador anfitrião com sinais sintéticos; ainda nada correu em hardware SYNWAVE.
+
+### Modelo do composto
+
+O `MpxEncoder` produz uma amostra do composto por cada par de amostras esquerda/direita: a soma mono, o sinal de diferença de 38 kHz, o piloto de 19 kHz (cerca de 9 %) e o RDS a 57 kHz (três vezes o piloto, pelo que fica preso a ele). Uma amostra do composto de 1,0 corresponde ao desvio de referência (75 kHz no máximo). O `rds.hpp` contém a codificação dos blocos RDS, o planeador de grupos e um descodificador usado pelos testes. Todas as definições vêm de um texto de configuração, veja `docs/examples/mux.conf`.
+
 ## 🔧 O que existe hoje
 
-Uma verificação em C++ da frequência prevista face às bandas-alvo de FM e DAB, com testes. Não existe multiplexador.
+Uma verificação em C++ da frequência prevista face às bandas-alvo de FM e DAB, o modelo do composto FM e o gerador RDS básico, com testes no computador anfitrião. Ainda não existe multiplexador DAB nem ligação às restantes etapas.
 
 ## 📊 Estado do projeto
 
 | Item | Estado |
 |---|---|
 | Esqueleto, testes e CI | 🟡 |
-| Funcionalidades | 💡 |
+| Funcionalidades | 🟡 |
 | Validação em hardware real | 🔴 |
 
 🟡 iniciado, 💡 previsto, 🔴 por fazer.
