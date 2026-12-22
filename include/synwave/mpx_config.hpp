@@ -180,7 +180,7 @@ inline std::string parse_mpx_config(std::string_view text, MpxConfig& config) {
             c.rds_radiotext = std::string(value);
         } else if (key == "rds_pty") {
             ok = detail::to_double(value, number) && number >= 0.0 && number <= 31.0 && number == std::floor(number);
-            c.rds_pty = static_cast<int>(number);
+            c.rds_pty = ok ? static_cast<int>(number) : 0;
         } else if (key == "rds_tp") {
             ok = detail::to_bool(value, c.rds_tp);
         } else if (key == "rds_ta") {

@@ -14,6 +14,11 @@ All notable changes to this project are documented here.
 - Synthetic EDI frame generator (`include/synwave/edi_synth.hpp`): valid frames from a few parameters, building blocks for invalid ones and a seeded random generator.
 - Host tests for the EDI input (`tests/test_edi.cpp`): valid frames read back, every kind of rejection, every cut and every flipped bit of a frame rejected, seeded fuzzing, sequence handling and the settings text.
 - Host tests for the limits and failure cases of the EDI input (`tests/test_edi_limits.cpp`): exact payload-size and item-count limits, the order of the AF checks, the edges of the version fields, empty and truncated items, DETI variants, sub-channel decoding and the 64-stream edge, stream reader resynchronisation, settings text edge cases (line ends, repeated keys, all-or-nothing on error) and seeded fuzzing with a valid CRC. The item layout is the project's own model and still has to be compared with the published EDI specification; nothing is checked against a real stream.
+- Host tests for the limits and failure cases of the composite, the RDS data and the settings text (`tests/test_mpx_limits.cpp`): exact limits and wording of every check, the settings text (numbers, words, line ends, line numbers, all-or-nothing on error), inputs beyond full scale, mono, phase over a long run, the peak with the levels at the full composite, RDS blocks and groups (padding, radio text lengths, flags, group order) and the reader (starting in the middle of a block, bursts of noise, offset C').
+
+### Fixed
+
+- Reading `rds_pty` no longer converts a value that is not a number (or is infinite) to an integer before it is refused; the conversion is only done for a good value.
 
 ### Changed
 
