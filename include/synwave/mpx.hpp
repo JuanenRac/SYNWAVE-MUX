@@ -34,10 +34,11 @@ public:
         current_bit_ = config.rds_enabled ? bits_.next_bit() : 0;
     }
 
-    // One composite sample from one left and one right audio sample (clamped to -1..+1).
+    // One composite sample from one left and one right audio sample (clamped to -1..+1; a sample that is not a number counts as
+    // silence, so a bad sample from upstream cannot put a non-finite value in the composite).
     double process(double left, double right) {
-        const double l = std::clamp(left, -1.0, 1.0);
-        const double r = std::clamp(right, -1.0, 1.0);
+        const double l = std::isnan(left) ? 0.0 : std::clamp(left, -1.0, 1.0);
+        const double r = std::isnan(right) ? 0.0 : std::clamp(right, -1.0, 1.0);
         const double mid = 0.5 * (l + r);
         const double side = 0.5 * (l - r);
         double out = config_.audio_level * mid;

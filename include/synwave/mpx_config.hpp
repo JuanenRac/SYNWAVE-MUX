@@ -66,8 +66,23 @@ inline std::string_view trim(std::string_view text) {
     return text;
 }
 
+// strtod and strtoul skip leading white space of their own (including vertical tab and form feed, which trim leaves alone); a
+// number with any control character is refused instead, so "\v-1" cannot slip past the sign check of to_unsigned.
+inline bool has_control(const std::string& text) {
+    for (const char c : text) {
+        const int code = static_cast<unsigned char>(c);
+        if (code < 0x20 || code == 0x7F) {
+            return true;
+        }
+    }
+    return false;
+}
+
 inline bool to_double(std::string_view text, double& out) {
     const std::string copy(text);
+    if (has_control(copy)) {
+        return false;
+    }
     char* end = nullptr;
     out = std::strtod(copy.c_str(), &end);
     return !copy.empty() && end == copy.c_str() + copy.size() && std::isfinite(out);
@@ -87,6 +102,9 @@ inline bool to_bool(std::string_view text, bool& out) {
 
 inline bool to_unsigned(std::string_view text, int base, unsigned long& out) {
     const std::string copy(text);
+    if (has_control(copy)) {
+        return false;
+    }
     char* end = nullptr;
     out = std::strtoul(copy.c_str(), &end, base);
     return !copy.empty() && copy.front() != '-' && end == copy.c_str() + copy.size();
