@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.0.2] - First release
+
 ### Added
 
 - Model of the FM stereo composite (MPX) in `include/synwave/mpx.hpp`: left and right audio, 19 kHz pilot, 38 kHz suppressed-carrier difference signal and RDS on 57 kHz locked to the pilot, with a configurable reference deviation (75 kHz at most).

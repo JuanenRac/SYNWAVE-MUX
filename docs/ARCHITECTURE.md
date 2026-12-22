@@ -2,7 +2,7 @@
 
 Multiplexing per broadcast standard, for FM and DAB.
 
-It takes frames from SYNWAVE-ENCODER. How the FM multiplex and data services are split with the FPGA is not decided yet.
+It takes frames from SYNWAVE-ENCODER. SYNWAVE-MUX makes the FM composite and the RDS data; the OFDM of DAB is to be generated in the FPGA, not on the compute module.
 
 Flow: SYNWAVE-ENCODER (frames) -> SYNWAVE-MUX (DAB and FM plans) -> Modulation (FPGA stage).
 
