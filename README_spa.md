@@ -68,9 +68,21 @@ Solo FM, una portadora, sin amplificador de potencia. SYNWAVE-MUX construye el c
 
 `MpxEncoder` produce una muestra del compuesto por cada par de muestras izquierda/derecha: la suma mono, la señal de diferencia de 38 kHz, el piloto de 19 kHz (cerca del 9 %) y el RDS en 57 kHz (tres veces el piloto, por lo que va enganchado a él). Una muestra del compuesto de 1,0 representa la desviación de referencia (75 kHz como máximo). `rds.hpp` contiene la codificación de bloques RDS, el planificador de grupos y un decodificador que usan las pruebas. Todos los ajustes salen de un texto de configuración, véase `docs/examples/mux.conf`.
 
+### Entrada EDI
+
+`include/synwave/edi.hpp` es el modelo de un múltiplex DAB+ que llega como EDI desde un codificador o multiplexor externo, de modo que SYNWAVE pueda transmitir y vigilar un múltiplex cuyo audio se codificó en otro sitio. El lector es estricto: una trama que no sea exactamente lo que permiten los ajustes se rechaza con un motivo con nombre (`Error`), y nada se repara.
+
+- Capa AF: la sincronía `AF`, la longitud de la carga, el número de secuencia, el byte de versión (indicador de CRC, mayor, menor) y el tipo de carga `T` (paquete TAG), seguidos de un CRC-16 (polinomio 0x1021, valor inicial 0xFFFF, resultado invertido) de todo lo anterior. La longitud debe coincidir exactamente con los bytes recibidos; un CRC ausente se rechaza mientras `require_crc` esté activo.
+- Elementos TAG: un nombre de cuatro caracteres, una longitud en bits (un número entero de bytes) y el valor. El primero debe ser el elemento de protocolo `*ptr` (`DETI`), se admite como mucho un elemento `deti`, los elementos de subcanal `est<n>` (n de 1 a `max_sub_channels`) no pueden repetirse, el relleno `*dmy` se admite y cualquier otro nombre se rechaza salvo que `allow_unknown_tags` esté activo. Los límites del tamaño de la carga y del número de elementos impiden que una trama crezca sin freno.
+- `StreamReader` comprueba además que los números de secuencia se suceden módulo 65536 (`strict_sequence`); un salto cuesta un rechazo.
+- `include/synwave/edi_synth.hpp` genera tramas sintéticas (válidas a partir de pocos parámetros, y las piezas para romperlas de una forma elegida) y un generador aleatorio con semilla para las pruebas de tipo fuzz.
+- Todos los límites salen de un texto de configuración, véase `docs/examples/edi.conf`.
+
+La disposición de los elementos DETI y de subcanal es el modelo del proyecto y debe contrastarse con el estándar publicado antes de usarla con un flujo real. Nada de esto ha visto una fuente EDI real ni se ha ejecutado en hardware SYNWAVE. No interviene ningún códec de audio: el audio llega ya codificado.
+
 ## 🔧 Qué hay hoy
 
-Una comprobación en C++ de la frecuencia prevista frente a las bandas objetivo FM y DAB, el modelo del compuesto FM y el generador RDS básico, con pruebas en el equipo anfitrión. No hay multiplexor DAB ni conexión con las demás etapas todavía.
+Una comprobación en C++ de la frecuencia prevista frente a las bandas objetivo FM y DAB, el modelo del compuesto FM y el generador RDS básico y el lector de entrada EDI, con pruebas en el equipo anfitrión. No hay multiplexor DAB ni conexión con las demás etapas todavía.
 
 ## 📊 Estado del proyecto
 
