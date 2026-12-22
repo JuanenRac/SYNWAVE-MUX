@@ -15,6 +15,15 @@ else()
 endif()
 
 enable_testing()
-add_executable(test_band tests/test_band.cpp)
-target_include_directories(test_band PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-add_test(NAME test_band COMMAND test_band)
+
+function(synwave_test name)
+  add_executable(${name} tests/${name}.cpp)
+  target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+  add_test(NAME ${name} COMMAND ${name})
+endfunction()
+
+synwave_test(test_band)
+synwave_test(test_mpx_config)
+target_compile_definitions(test_mpx_config PRIVATE SYNWAVE_MUX_EXAMPLE_CONF="${CMAKE_CURRENT_SOURCE_DIR}/docs/examples/mux.conf")
+synwave_test(test_rds)
+synwave_test(test_mpx)
