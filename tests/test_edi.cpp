@@ -22,12 +22,6 @@ using namespace synwave::mux::edi::synth;
 
 namespace {
 
-Bytes join(const Bytes& a, const Bytes& b) {
-    Bytes out = a;
-    out.insert(out.end(), b.begin(), b.end());
-    return out;
-}
-
 Bytes tags_payload(std::initializer_list<Bytes> items) {
     Bytes out;
     for (const Bytes& item : items) {
