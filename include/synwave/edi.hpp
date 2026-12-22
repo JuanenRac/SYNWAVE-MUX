@@ -280,7 +280,7 @@ inline ReadResult read_frame(const EdiConfig& config, const std::uint8_t* data, 
         return reject(Error::PayloadTooLarge);
     }
     const bool has_crc = (data[8] & 0x80) != 0;
-    const std::size_t expected = kAfHeaderBytes + payload + (has_crc ? kCrcBytes : 0);
+    const std::size_t expected = kAfHeaderBytes + payload + kCrcBytes;  // the CRC field is there even when unused
     if (size != expected) {
         return reject(Error::LengthMismatch);
     }
@@ -292,6 +292,9 @@ inline ReadResult read_frame(const EdiConfig& config, const std::uint8_t* data, 
         if (crc16(data, covered) != be16(data + covered)) {
             return reject(Error::BadCrc);
         }
+    }
+    if (!has_crc && be16(data + kAfHeaderBytes + payload) != 0) {  // TS 102 821 clause 6.1: 0000 when not used
+        return reject(Error::BadCrc);
     }
     Frame frame;
     frame.sequence = static_cast<std::uint16_t>(be16(data + 6));

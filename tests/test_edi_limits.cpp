@@ -48,7 +48,7 @@ int main() {
     CHECK(crc16(nullptr, 0) == 0x0000);  // the register starts at 0xFFFF and the result is inverted
     CHECK(read_frame(strict, static_cast<const std::uint8_t*>(nullptr), 0).error == Error::TooShort);
     CHECK(read_frame(strict, static_cast<const std::uint8_t*>(nullptr), 100).error == Error::TooShort);
-    Bytes header_only(kAfHeaderBytes, 0);
+    Bytes header_only(kAfHeaderBytes + kCrcBytes, 0);  // the CRC field is there even when unused
     CHECK(verdict(header_only) == Error::BadSync);
     header_only[0] = 'A';
     header_only[1] = 'F';
@@ -58,7 +58,10 @@ int main() {
     EdiConfig lenient = strict;
     lenient.require_crc = false;
     CHECK(verdict(header_only, lenient) == Error::MissingProtocolTag);  // an empty packet still has no protocol item
-    Bytes crc_flag_without_crc = header_only;
+    Bytes unused_field_set = header_only;
+    unused_field_set.back() = 1;  // without a CRC the field is 0000
+    CHECK(verdict(unused_field_set, lenient) == Error::BadCrc);
+    Bytes crc_flag_without_crc(header_only.begin(), header_only.begin() + static_cast<std::ptrdiff_t>(kAfHeaderBytes));
     crc_flag_without_crc[8] = 0x90;  // the flag promises two CRC bytes that are not there
     CHECK(verdict(crc_flag_without_crc) == Error::LengthMismatch);
 

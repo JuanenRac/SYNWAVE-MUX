@@ -6,10 +6,14 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- PFT layer of DCP (`include/synwave/pft.hpp`, ETSI TS 102 821): fragmentation of AF packets, header CRC, optional transport addresses, Reed-Solomon RS(255,207) protection with interleaving (`include/synwave/rs.hpp`, corrects errors and lost fragments) and reassembly in any order with bounded memory. Host tests in `tests/test_pft.cpp`.
+- DAB multiplexer of transmission mode I (`include/synwave/multiplex.hpp`): joins the FIC with the sub-channel data of the main service channel into one logical frame every 24 ms, and writes and checks it as ETI(NI) (ETSI ETS 300 799). Host tests in `tests/test_multiplex.cpp`.
+- EDI output (`include/synwave/edi_out.hpp`, ETSI TS 102 693) with optional PFT, and IPv4 UDP sending (`include/synwave/udp.hpp`) that is off by default; settings in `docs/examples/edi_out.conf`. Tested on the host and over the loopback address only.
 - Fast Information Channel of a DAB ensemble in transmission mode I (`include/synwave/fic.hpp`, ETSI EN 300 401): FIBs with their CRC, FIG 0/0 with the CIF count, FIG 0/1 (sub-channels with equal error protection, profile A), FIG 0/2 (services and audio components), ensemble and service labels, and a carousel that sends the multiplex configuration every 96 ms and every label within a second. An ensemble that cannot meet that is refused. Host tests in `tests/test_fic.cpp`; nothing has been transmitted.
 
 ### Fixed
 
+- An AF packet without a CRC now keeps its two-byte CRC field, set to 0000, as TS 102 821 clause 6.1 says, in the EDI input reader and the synthetic frame generator. Before, a conforming packet of this kind was rejected for its length.
 - The DETI item of the EDI input now follows ETSI TS 102 693: the frame count is FCTH and FCT, the ETI header (STAT, MID, FP, MNSC) is read, RFUD is accepted and the size of the FIC must agree with the transmission mode. Before, a conforming frame was rejected as a bad DETI item.
 - The optional TAG items `info`, `nasc` and `frpd` are accepted and ignored instead of rejected as unknown.
 
