@@ -1,0 +1,287 @@
+// =============================================================================
+// SYNWAVE - include/synwave/multiplex.hpp
+// Copyright (C) 2026 JuanenRac (Electro Hobby 3D) <electrohobby3d@gmail.com>
+// GPL-3.0-or-later - see LICENSE
+// =============================================================================
+#pragma once
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "synwave/edi.hpp"
+#include "synwave/fic.hpp"
+
+namespace synwave::mux::dab {
+
+// The multiplexer of a DAB ensemble in transmission mode I: every 24 ms one logical frame with the FIC of the carousel and
+// the next bytes of each sub-channel of the main service channel, and its form as an ETI(NI) frame of 6144 bytes
+// (ETSI ETS 300 799). The sub-channel bytes come already coded (for DAB+, the super frames of the encoder). Channel coding,
+// interleaving and modulation belong to the modulator. It makes bytes on a host; no modulator has read them.
+
+using Bytes = std::vector<std::uint8_t>;
+
+constexpr std::size_t kEtiBytes = 6144;
+constexpr std::uint8_t kModeOne = 1;      // MID of transmission mode I
+constexpr std::uint32_t kFsyncEven = 0x073AB6;
+constexpr std::uint32_t kFsyncOdd = 0xF8C549;
+constexpr std::uint8_t kPadByte = 0x55;
+
+struct Stream {
+    unsigned scid = 0;  // sub-channel id, 6 bits
+    unsigned sad = 0;   // start address in capacity units
+    unsigned tpl = 0;   // type and protection level, 6 bits
+    Bytes data;         // bit rate times 3 bytes
+};
+
+struct LogicalFrame {
+    unsigned count = 0;          // CIF count, 0 to 4999
+    unsigned frame_phase = 0;    // count modulo 8
+    unsigned mode_id = kModeOne;
+    unsigned stat = 0xFF;        // no error
+    unsigned mnsc = 0xFFFF;
+    Bytes fic;                   // 96 bytes
+    std::vector<Stream> streams;
+};
+
+struct MultiplexConfig {
+    unsigned mnsc = 0xFFFF;
+    unsigned stat = 0xFF;
+    std::size_t max_queued_frames = 250;  // most data held for one sub-channel (250 frames are 6 s)
+};
+
+// Equal error protection, set A: flag 1, option 000, level 1-A to 4-A as 0 to 3.
+constexpr unsigned tpl_eep_a(unsigned level) { return 0x20U | (level - 1U); }
+
+class Multiplexer {
+public:
+    explicit Multiplexer(const MultiplexConfig& config = MultiplexConfig()) : config_(config) {}
+
+    // An empty string on success; otherwise the problem, and the multiplexer stays as it was.
+    std::string configure(const fic::Ensemble& ensemble) {
+        if (config_.mnsc > 0xFFFF || config_.stat > 0xFF || config_.max_queued_frames < 1) {
+            return "mnsc, stat or max_queued_frames is out of range";
+        }
+        fic::Carousel carousel;
+        const std::string problem = carousel.configure(ensemble);
+        if (!problem.empty()) {
+            return problem;
+        }
+        std::vector<Input> inputs;
+        unsigned start = 0;
+        std::size_t bytes = 0;
+        for (const fic::SubChannel& s : ensemble.sub_channels) {
+            Input input;
+            input.id = s.id;
+            input.sad = start;
+            input.tpl = tpl_eep_a(s.level);
+            input.size = static_cast<std::size_t>(s.bitrate_kbps) * 3U;
+            start += fic::capacity_units(s.bitrate_kbps, s.level);
+            bytes += input.size;
+            inputs.push_back(std::move(input));
+        }
+        // SYNC, FC, STC, EOH, FIC, data, EOF and TIST.
+        if (4 + 4 + 4 * inputs.size() + 4 + fic::kFibsPerCif * fic::kFibBytes + bytes + 8 > kEtiBytes) {
+            return "the ensemble does not fit in an ETI frame";
+        }
+        carousel_ = std::move(carousel);
+        inputs_ = std::move(inputs);
+        underruns_ = 0;
+        configured_ = true;
+        return std::string();
+    }
+
+    // Appends bytes to the input of a sub-channel. False when the sub-channel is unknown or the data would not fit in its
+    // queue; nothing is taken then.
+    bool push(unsigned sub_channel_id, const Bytes& data) {
+        for (Input& input : inputs_) {
+            if (input.id == sub_channel_id) {
+                if (data.size() > input.size * config_.max_queued_frames - input.queue.size()) {
+                    return false;
+                }
+                input.queue.insert(input.queue.end(), data.begin(), data.end());
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The next 24 ms. A sub-channel without a whole frame of data sends zeros, counts an underrun and keeps what it has.
+    // False before a successful configure().
+    bool next(LogicalFrame& out) {
+        if (!configured_) {
+            return false;
+        }
+        LogicalFrame frame;
+        frame.count = carousel_.cif_count();
+        frame.frame_phase = frame.count % 8U;
+        frame.stat = config_.stat;
+        frame.mnsc = config_.mnsc;
+        fic::CifFic fic_data{};
+        carousel_.next(fic_data);
+        frame.fic.assign(fic_data.begin(), fic_data.end());
+        for (Input& input : inputs_) {
+            Stream stream;
+            stream.scid = input.id;
+            stream.sad = input.sad;
+            stream.tpl = input.tpl;
+            if (input.queue.size() >= input.size) {
+                const auto end = input.queue.begin() + static_cast<std::ptrdiff_t>(input.size);
+                stream.data.assign(input.queue.begin(), end);
+                input.queue.erase(input.queue.begin(), end);
+            } else {
+                stream.data.assign(input.size, 0);
+                ++underruns_;
+            }
+            frame.streams.push_back(std::move(stream));
+        }
+        out = std::move(frame);
+        return true;
+    }
+
+    std::size_t underruns() const { return underruns_; }
+
+private:
+    struct Input {
+        unsigned id = 0;
+        unsigned sad = 0;
+        unsigned tpl = 0;
+        std::size_t size = 0;
+        std::deque<std::uint8_t> queue;
+    };
+
+    MultiplexConfig config_;
+    fic::Carousel carousel_;
+    std::vector<Input> inputs_;
+    std::size_t underruns_ = 0;
+    bool configured_ = false;
+};
+
+namespace detail {
+
+inline void put16(Bytes& out, unsigned value) {
+    out.push_back(static_cast<std::uint8_t>((value >> 8) & 0xFFU));
+    out.push_back(static_cast<std::uint8_t>(value & 0xFFU));
+}
+
+}  // namespace detail
+
+// True when a frame can be written: a FIC of 96 bytes, at most 64 streams of whole 64-bit words, every field in range.
+inline bool usable(const LogicalFrame& f) {
+    if (f.mode_id != kModeOne || f.fic.size() != fic::kFibsPerCif * fic::kFibBytes || f.streams.size() > 64 ||
+        f.count >= fic::kCifCountModulus || f.frame_phase > 7 || f.stat > 0xFF || f.mnsc > 0xFFFF) {
+        return false;
+    }
+    std::size_t bytes = 0;
+    for (const Stream& s : f.streams) {
+        if (s.scid > 63 || s.sad >= fic::kCapacityUnits || s.tpl > 63 || s.data.empty() || s.data.size() % 8 != 0 ||
+            s.data.size() / 8 > 1023) {
+            return false;
+        }
+        bytes += s.data.size();
+    }
+    return 4 + 4 + 4 * f.streams.size() + 4 + f.fic.size() + bytes + 8 <= kEtiBytes;
+}
+
+// The ETI(NI) frame of a logical frame, without a time stamp. An empty result when the frame is not usable.
+inline Bytes write_eti_ni(const LogicalFrame& f) {
+    if (!usable(f)) {
+        return {};
+    }
+    const std::uint32_t sync = f.frame_phase % 2 == 0 ? kFsyncEven : kFsyncOdd;
+    std::size_t words = f.streams.size() + 1 + f.fic.size() / 4;  // FL: STC, EOH and MST in words
+    for (const Stream& s : f.streams) {
+        words += s.data.size() / 4;
+    }
+    Bytes out;
+    out.reserve(kEtiBytes);
+    out.push_back(static_cast<std::uint8_t>(f.stat));
+    out.push_back(static_cast<std::uint8_t>(sync >> 16));
+    detail::put16(out, sync & 0xFFFFU);
+    const std::size_t header = out.size();
+    out.push_back(static_cast<std::uint8_t>(f.count % 250U));
+    out.push_back(static_cast<std::uint8_t>(0x80U | f.streams.size()));  // FICF and NST
+    detail::put16(out, static_cast<unsigned>((f.frame_phase << 13) | (f.mode_id << 11) | words));
+    for (const Stream& s : f.streams) {
+        detail::put16(out, (s.scid << 10) | s.sad);
+        detail::put16(out, (s.tpl << 10) | static_cast<unsigned>(s.data.size() / 8));
+    }
+    detail::put16(out, f.mnsc);
+    detail::put16(out, edi::crc16(out.data() + header, out.size() - header));
+    const std::size_t main_stream = out.size();
+    out.insert(out.end(), f.fic.begin(), f.fic.end());
+    for (const Stream& s : f.streams) {
+        out.insert(out.end(), s.data.begin(), s.data.end());
+    }
+    detail::put16(out, edi::crc16(out.data() + main_stream, out.size() - main_stream));
+    detail::put16(out, 0xFFFF);  // reserved
+    out.insert(out.end(), 4, 0xFF);  // null time stamp
+    out.resize(kEtiBytes, kPadByte);
+    return out;
+}
+
+// Reads an ETI(NI) frame of mode I with a FIC, checking the sync word, both CRCs, the lengths and the padding. The count of
+// the result is the frame count of the ETI (0 to 249). False, and `out` untouched, for anything else.
+inline bool read_eti_ni(const Bytes& in, LogicalFrame& out) {
+    if (in.size() != kEtiBytes) {
+        return false;
+    }
+    const std::uint32_t sync = (static_cast<std::uint32_t>(in[1]) << 16) | (static_cast<std::uint32_t>(in[2]) << 8) | in[3];
+    if (sync != kFsyncEven && sync != kFsyncOdd) {
+        return false;
+    }
+    LogicalFrame f;
+    f.stat = in[0];
+    f.count = in[4];
+    const bool has_fic = (in[5] & 0x80U) != 0;
+    const std::size_t streams = in[5] & 0x7FU;
+    f.frame_phase = in[6] >> 5;
+    f.mode_id = (in[6] >> 3) & 0x03U;
+    const std::size_t words = (static_cast<std::size_t>(in[6] & 0x07U) << 8) | in[7];
+    const std::size_t fic_size = fic::kFibsPerCif * fic::kFibBytes;
+    if (f.count >= 250 || !has_fic || f.mode_id != kModeOne || streams > 64) {
+        return false;
+    }
+    std::size_t at = 8;
+    std::size_t data = 0;
+    for (std::size_t i = 0; i < streams; ++i, at += 4) {
+        Stream s;
+        s.scid = in[at] >> 2;
+        s.sad = ((in[at] & 0x03U) << 8) | in[at + 1];
+        s.tpl = in[at + 2] >> 2;
+        const std::size_t length = ((static_cast<std::size_t>(in[at + 2] & 0x03U) << 8) | in[at + 3]) * 8;
+        s.data.resize(length);
+        data += length;
+        f.streams.push_back(std::move(s));
+    }
+    if (words != streams + 1 + fic_size / 4 + data / 4 || at + 4 + fic_size + data + 8 > kEtiBytes) {
+        return false;
+    }
+    f.mnsc = edi::detail_edi::be16(in.data() + at);
+    if (edi::crc16(in.data() + 4, at + 2 - 4) != edi::detail_edi::be16(in.data() + at + 2)) {
+        return false;
+    }
+    at += 4;
+    const std::size_t main_stream = at;
+    f.fic.assign(in.begin() + static_cast<std::ptrdiff_t>(at), in.begin() + static_cast<std::ptrdiff_t>(at + fic_size));
+    at += fic_size;
+    for (Stream& s : f.streams) {
+        std::copy_n(in.begin() + static_cast<std::ptrdiff_t>(at), s.data.size(), s.data.begin());
+        at += s.data.size();
+    }
+    if (edi::crc16(in.data() + main_stream, at - main_stream) != edi::detail_edi::be16(in.data() + at)) {
+        return false;
+    }
+    at += 8;  // EOF and time stamp
+    if (!std::all_of(in.begin() + static_cast<std::ptrdiff_t>(at), in.end(), [](std::uint8_t b) { return b == kPadByte; })) {
+        return false;
+    }
+    out = std::move(f);
+    return true;
+}
+
+}  // namespace synwave::mux::dab

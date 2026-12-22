@@ -50,7 +50,7 @@ inline Bytes protocol_tag(unsigned major = 0, unsigned minor = 0) {
 }
 
 // The AF layer around a payload. `ar` is the AR byte (CRC flag, major, minor), `type` the payload type; the CRC is added
-// when the flag in `ar` is set, and `crc_xor` damages it on purpose.
+// when the flag in `ar` is set (0000 otherwise), and `crc_xor` damages it on purpose.
 inline Bytes make_af(unsigned sequence, std::uint8_t ar, std::uint8_t type, const Bytes& payload, unsigned crc_xor = 0) {
     Bytes out = {'A', 'F'};
     put32(out, static_cast<std::uint32_t>(payload.size()));
@@ -60,6 +60,8 @@ inline Bytes make_af(unsigned sequence, std::uint8_t ar, std::uint8_t type, cons
     out.insert(out.end(), payload.begin(), payload.end());
     if ((ar & 0x80U) != 0) {
         put16(out, (crc16(out.data(), out.size()) ^ crc_xor) & 0xFFFFU);
+    } else {
+        put16(out, 0);  // the field is always present (TS 102 821 clause 6.1)
     }
     return out;
 }
