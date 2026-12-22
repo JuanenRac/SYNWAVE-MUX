@@ -26,7 +26,7 @@ GPL-3.0-or-later - see LICENSE
 <p align="center">
   <img src="https://img.shields.io/badge/License-GPL%203.0--or--later-D90429.svg" alt="GPL-3.0-or-later">
   <img src="https://img.shields.io/badge/Language-C%2B%2B20-5E656E.svg" alt="Language: C++20">
-  <img src="https://img.shields.io/badge/Version-0.0.1-D90429.svg" alt="Version: 0.0.1">
+  <img src="https://img.shields.io/badge/Version-0.0.2-D90429.svg" alt="Version: 0.0.2">
   <img src="https://img.shields.io/badge/Maturity-scaffolding-0B0B0D.svg" alt="Maturity: scaffolding">
 </p>
 
@@ -40,7 +40,7 @@ GPL-3.0-or-later - see LICENSE
 
 | | |
 |---|---|
-| 版本 | `0.0.1` |
+| 版本 | `0.0.2` |
 | 成熟度 | 框架阶段 |
 | 技术栈 | C++20 |
 | 目标环境 | 计算模块上的 Linux |
@@ -58,7 +58,7 @@ SYNWAVE 是一个数字 FM（87-108 MHz）与 DAB（174-230 MHz）发射机/激�
   <img src="images/architecture.svg" alt="架构" width="100%">
 </p>
 
-它接收来自 SYNWAVE-ENCODER 的帧。FM 复用和数据业务与 FPGA 的分工尚未确定。
+它接收来自 SYNWAVE-ENCODER 的帧。FM 复合信号和 RDS 数据由 SYNWAVE-MUX 生成；DAB 的 OFDM 将在 FPGA 中生成，而不在计算模块上。
 
 ### 第一个实验室阶段的范围
 

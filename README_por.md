@@ -26,7 +26,7 @@ GPL-3.0-or-later - see LICENSE
 <p align="center">
   <img src="https://img.shields.io/badge/License-GPL%203.0--or--later-D90429.svg" alt="GPL-3.0-or-later">
   <img src="https://img.shields.io/badge/Language-C%2B%2B20-5E656E.svg" alt="Language: C++20">
-  <img src="https://img.shields.io/badge/Version-0.0.1-D90429.svg" alt="Version: 0.0.1">
+  <img src="https://img.shields.io/badge/Version-0.0.2-D90429.svg" alt="Version: 0.0.2">
   <img src="https://img.shields.io/badge/Maturity-scaffolding-0B0B0D.svg" alt="Maturity: scaffolding">
 </p>
 
@@ -40,7 +40,7 @@ GPL-3.0-or-later - see LICENSE
 
 | | |
 |---|---|
-| Versão | `0.0.1` |
+| Versão | `0.0.2` |
 | Maturidade | Esqueleto |
 | Tecnologia | C++20 |
 | Destino | Linux no módulo de computação |
@@ -58,7 +58,7 @@ O SYNWAVE é um projeto de emissor e excitador digital FM (87-108 MHz) e DAB (17
   <img src="images/architecture.svg" alt="Arquitetura" width="100%">
 </p>
 
-Recebe as tramas do SYNWAVE-ENCODER. A divisão do multiplex FM e dos dados com a FPGA ainda não está decidida.
+Recebe as tramas do SYNWAVE-ENCODER. O SYNWAVE-MUX gera o composto FM e os dados RDS; o OFDM do DAB será gerado na FPGA, não no módulo de computação.
 
 ### Âmbito do primeiro passo de laboratório
 
