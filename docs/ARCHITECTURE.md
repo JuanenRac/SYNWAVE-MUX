@@ -34,7 +34,17 @@ The DETI item follows ETSI TS 102 693 (figure 6): flags and frame count (FCTH mo
 
 `include/synwave/multiplex.hpp` joins the FIC with the main service channel: every 24 ms `Multiplexer::next` gives one logical frame with the 96 bytes of FIC and, for each sub-channel, the next bit rate times 3 bytes of the data pushed into it (for DAB+, the super frames of the encoder). A sub-channel without a whole frame sends zeros and counts an underrun; its queue is limited. `write_eti_ni` writes the frame as ETI(NI) (ETSI ETS 300 799): sync word, frame characterisation, stream characterisation, header CRC, main stream and its CRC, padded to 6144 bytes, without a time stamp. `read_eti_ni` checks all of that and is used by the tests.
 
-`include/synwave/edi_out.hpp` writes the same frame as an AF packet with a DETI item and one `est<n>` item for each stream (ETSI TS 102 693), which the EDI input reader accepts. Mode I only; no time stamps for single-frequency networks. The channel coding and the modulation are not written.
+`include/synwave/edi_out.hpp` writes the same frame as an AF packet with a DETI item and one `est<n>` item for each stream (ETSI TS 102 693), which the EDI input reader accepts. Mode I only; no time stamps for single-frequency networks. The channel coding and the modulation follow below.
+
+## Channel coding and OFDM model
+
+The OFDM of the air interface is to be generated in the FPGA. `include/synwave/channel_coding.hpp` and `include/synwave/ofdm.hpp` are a reference model of it on a host, to compare that design with (ETSI EN 300 401, transmission mode I): energy dispersal (clause 10), the punctured convolutional code with equal error protection of set A (clause 11), time interleaving (clause 12), the common interleaved frame with its padding (clause 13) and the transmission frame (clause 14): null symbol, phase reference symbol, three symbols of FIC and 72 of MSC, QPSK, frequency interleaving, differential modulation and guard interval. `Modulator::push` takes logical frames of the multiplexer and gives 196 608 complex samples (96 ms at 2.048 MS/s) for every four, with a mean power of one in each symbol.
+
+Limits: no unequal error protection nor set B, no transmitter identification (TII), no time stamps for single-frequency networks, no multiplex reconfiguration (a change of the sub-channels starts the interleaving again), no filtering or crest factor reduction. It is slow and it keeps one bit in a byte. The tests demodulate and decode its own output without noise, and check published values of the standard (the dispersal sequence, puncturing vectors, the size of every protection profile and the frequency interleaver); no receiver or other equipment has read it.
+
+## Multiplex configuration
+
+`include/synwave/multiplex_config.hpp` reads the ensemble, its sub-channels and services from a sectioned text (`docs/examples/multiplex.conf`) and refuses what the FIC cannot carry, naming the line.
 
 ## PFT layer and UDP
 
@@ -44,6 +54,6 @@ The DETI item follows ETSI TS 102 693 (figure 6): flags and frame count (FCTH mo
 
 ## Today
 
-A check of the planned frequency against the FM and DAB target bands, the FM composite model and the basic RDS generator, the EDI input reader, the DAB FIC generator, a multiplexer with ETI and EDI output and the PFT layer, in C++, with host tests. The multiplexer has no configuration of packet data, date and time, announcements or linking, and it is not connected to the other stages yet.
+A check of the planned frequency against the FM and DAB target bands, the FM composite model and the basic RDS generator, the EDI input reader, the DAB FIC generator, a multiplexer with ETI and EDI output, the PFT layer, the configuration text of the multiplex and a reference model of the channel coding and OFDM, in C++, with host tests. The multiplexer has no configuration of packet data, date and time, announcements or linking, and it is not connected to the other stages yet.
 
 ![Architecture](../images/architecture.svg)
