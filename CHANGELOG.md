@@ -4,6 +4,15 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Fast Information Channel of a DAB ensemble in transmission mode I (`include/synwave/fic.hpp`, ETSI EN 300 401): FIBs with their CRC, FIG 0/0 with the CIF count, FIG 0/1 (sub-channels with equal error protection, profile A), FIG 0/2 (services and audio components), ensemble and service labels, and a carousel that sends the multiplex configuration every 96 ms and every label within a second. An ensemble that cannot meet that is refused. Host tests in `tests/test_fic.cpp`; nothing has been transmitted.
+
+### Fixed
+
+- The DETI item of the EDI input now follows ETSI TS 102 693: the frame count is FCTH and FCT, the ETI header (STAT, MID, FP, MNSC) is read, RFUD is accepted and the size of the FIC must agree with the transmission mode. Before, a conforming frame was rejected as a bad DETI item.
+- The optional TAG items `info`, `nasc` and `frpd` are accepted and ignored instead of rejected as unknown.
+
 ## [0.0.2] - First release
 
 ### Added

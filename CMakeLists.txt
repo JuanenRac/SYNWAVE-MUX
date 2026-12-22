@@ -28,6 +28,7 @@ target_compile_definitions(test_mpx_config PRIVATE SYNWAVE_MUX_EXAMPLE_CONF="${C
 synwave_test(test_rds)
 synwave_test(test_mpx)
 synwave_test(test_edi_limits)
+synwave_test(test_fic)
 synwave_test(test_edi)
 target_compile_definitions(test_edi PRIVATE SYNWAVE_MUX_EXAMPLE_EDI="${CMAKE_CURRENT_SOURCE_DIR}/docs/examples/edi.conf")
 synwave_test(test_mpx_limits)

@@ -84,6 +84,7 @@ int main() {
     wide_fic.fic_bytes = 128;
     Params wide;
     wide.fic_bytes = 128;
+    wide.mode_id = 3;
     CHECK(read_frame(wide_fic, make_frame(wide)).ok());
     CHECK(verdict(make_frame(wide)) == Error::BadDeti);  // a 128-byte FIC against a reader set for 96
 
@@ -133,10 +134,28 @@ int main() {
     CHECK(verdict(af_of(tags_payload({protocol_tag(), make_tag("deti", Bytes(1, 0))}))) == Error::BadDeti);
     CHECK(verdict(af_of(tags_payload({protocol_tag(), make_tag("deti", Bytes{0x40, 0x00})}))) == Error::BadDeti);  // FIC flag, no FIC
     CHECK(verdict(af_of(tags_payload({protocol_tag(), make_tag("deti", Bytes{0x80, 0x00, 1, 2})}))) == Error::BadDeti);
-    Bytes deti_long(2 + 96 + 1, 0);
+    Bytes deti_long(6 + 96 + 1, 0);
     deti_long[0] = 0x40;
+    deti_long[3] = 0x40;  // mode I
     CHECK(verdict(af_of(tags_payload({protocol_tag(), make_tag("deti", deti_long)}))) == Error::BadDeti);
     CHECK(verdict(af_of(tags_payload({protocol_tag(), make_deti(Params()), make_deti(Params())}))) == Error::DuplicateTag);
+
+    // The fields of the ETI header, laid out as in TS 102 693 figure 6: ATSTF 0, FICF 0, RFUDF 1, FCTH 3, FCT 4, STAT,
+    // MID 1, FP 5, MNSC, then the three RFUD bytes.
+    const Bytes header = {0x23, 0x04, 0xFF, 0x68, 0x12, 0x34, 0xAA, 0xBB, 0xCC};
+    const ReadResult fields = read_frame(strict, af_of(tags_payload({protocol_tag(), make_tag("deti", header)})));
+    CHECK(fields.ok());
+    CHECK(fields.frame.frame_counter == 3 * 250 + 4);
+    CHECK(fields.frame.stat == 0xFF && fields.frame.mode_id == 1 && fields.frame.frame_phase == 5 && fields.frame.mnsc == 0x1234);
+    CHECK((fields.frame.rfud == Bytes{0xAA, 0xBB, 0xCC}) && !fields.frame.has_timestamp && fields.frame.fic.empty());
+    CHECK(verdict(af_of(tags_payload({protocol_tag(), make_tag("deti", Bytes{20, 0, 0, 0x40, 0, 0})}))) == Error::BadDeti);   // FCTH 20
+    CHECK(verdict(af_of(tags_payload({protocol_tag(), make_tag("deti", Bytes{0, 250, 0, 0x40, 0, 0})}))) == Error::BadDeti);  // FCT 250
+    Params mode_three;  // mode III has a 128-byte FIC, so 96 bytes under it are wrong
+    mode_three.mode_id = 3;
+    CHECK(verdict(make_frame(mode_three)) == Error::BadDeti);
+    for (const char* optional : {"info", "nasc", "frpd"}) {
+        CHECK(verdict(af_of(tags_payload({protocol_tag(), make_tag(optional, Bytes(3, 1))}))) == Error::None);
+    }
 
     // Sub-channel items.
     CHECK(verdict(af_of(tags_payload({protocol_tag(), make_est(1, 8), make_est(1, 8)}))) == Error::DuplicateTag);

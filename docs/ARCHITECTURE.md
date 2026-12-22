@@ -24,10 +24,14 @@ FM only, one carrier, no power amplifier. SYNWAVE-MUX builds the FM composite (M
 - `include/synwave/edi_synth.hpp` generates synthetic frames (valid ones from a few parameters, and the building blocks to break them in a chosen way) and a seeded random generator for the fuzz-style tests.
 - All limits come from a configuration text, see `docs/examples/edi.conf`.
 
-The layout of the DETI and sub-channel items is the project's model and has to be checked against the published standard before it is used with a real stream. Nothing here has seen a real EDI source or run on SYNWAVE hardware. No audio codec is involved: the audio arrives already coded.
+The DETI item follows ETSI TS 102 693 (figure 6): flags and frame count (FCTH modulo 20, FCT modulo 250), STAT, MID, FP, MNSC, then the optional time stamp (8 bytes), FIC (96 bytes, 128 in mode III, as MID says) and RFUD (3 bytes). The optional items `info`, `nasc` and `frpd` are accepted and not used. Nothing here has seen a real EDI source or run on SYNWAVE hardware. No audio codec is involved: the audio arrives already coded.
+
+## Fast Information Channel
+
+`include/synwave/fic.hpp` makes the FIC of a DAB ensemble in transmission mode I from a list of sub-channels and services (ETSI EN 300 401): 30 bytes of FIGs and a CRC in each FIB, three FIBs for each 24 ms. `Carousel::next` gives the 96 bytes of the next CIF: FIG 0/0 first in every fourth one, the whole of FIG 0/1 and FIG 0/2 in every 96 ms, and the labels (FIG 1/0 and FIG 1/1) in the room that is left, each at least once a second. Audio in stream mode with equal error protection, profile A, and 16-bit service identifiers only: no packet data, no programme type, date and time, announcements or linking yet. It makes bytes on a host; the main service channel, the ETI or EDI output and the modulation are not written.
 
 ## Today
 
-A check of the planned frequency against the FM and DAB target bands, the FM composite model and the basic RDS generator and the EDI input reader, in C++, with host tests. There is no DAB multiplexer and no connection to the other stages yet.
+A check of the planned frequency against the FM and DAB target bands, the FM composite model and the basic RDS generator, the EDI input reader and the DAB FIC generator, in C++, with host tests. There is no complete DAB multiplexer and no connection to the other stages yet.
 
 ![Architecture](../images/architecture.svg)

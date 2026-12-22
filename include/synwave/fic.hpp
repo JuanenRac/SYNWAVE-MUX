@@ -1,0 +1,381 @@
+// =============================================================================
+// SYNWAVE - include/synwave/fic.hpp
+// Copyright (C) 2026 JuanenRac (Electro Hobby 3D) <electrohobby3d@gmail.com>
+// GPL-3.0-or-later - see LICENSE
+// =============================================================================
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "synwave/edi.hpp"
+
+namespace synwave::mux::fic {
+
+// The Fast Information Channel of a DAB ensemble in transmission mode I, after ETSI EN 300 401: FIBs of 30 data bytes and a
+// CRC (clause 5.2.1), FIG 0/0 ensemble information, FIG 0/1 sub-channel organisation, FIG 0/2 service organisation and the
+// labels FIG 1/0 and FIG 1/1. Only MSC stream audio with equal error protection, profile A, and 16-bit service identifiers.
+// It makes bytes on a host; no multiplex has been transmitted or received with them.
+
+constexpr std::size_t kFibBytes = 32;
+constexpr std::size_t kFibDataBytes = 30;
+constexpr std::size_t kFibsPerCif = 3;       // mode I
+constexpr std::size_t kCifsPerPeriod = 4;    // one mode I transmission frame, 96 ms
+constexpr std::size_t kFibsPerPeriod = kFibsPerCif * kCifsPerPeriod;
+constexpr std::size_t kLabelPeriods = 10;    // every label is sent at least once in this many periods (about one second)
+constexpr unsigned kCifCountModulus = 5000;
+constexpr unsigned kCapacityUnits = 864;
+constexpr std::size_t kLabelBytes = 16;
+constexpr unsigned kAsctyDab = 0;            // DAB audio (ETSI TS 101 756, table 2a)
+constexpr unsigned kAsctyDabPlus = 63;       // DAB+ audio
+
+using Bytes = std::vector<std::uint8_t>;
+using Fib = std::array<std::uint8_t, kFibBytes>;
+using CifFic = std::array<std::uint8_t, kFibsPerCif * kFibBytes>;
+
+struct SubChannel {
+    unsigned id = 0;            // 0 to 63
+    unsigned bitrate_kbps = 0;  // multiple of 8
+    unsigned level = 3;         // protection level 1-A to 4-A
+};
+
+struct Component {
+    unsigned subchannel_id = 0;
+    unsigned ascty = kAsctyDabPlus;
+};
+
+struct Service {
+    std::uint16_t sid = 0;
+    std::string label;
+    std::string short_label;
+    std::vector<Component> components;  // the first one is the primary
+};
+
+struct Ensemble {
+    std::uint16_t eid = 0;
+    std::string label;
+    std::string short_label;
+    bool alarm = false;
+    std::vector<SubChannel> sub_channels;  // placed one after the other from capacity unit 0, in this order
+    std::vector<Service> services;
+};
+
+constexpr unsigned capacity_units(unsigned bitrate_kbps, unsigned level) {
+    constexpr unsigned factor[4] = {12, 8, 6, 4};
+    return level >= 1 && level <= 4 ? (bitrate_kbps / 8) * factor[level - 1] : 0;
+}
+
+// A label uses the characters that have the same code in ASCII and in the EBU Latin repertoire (ETSI TS 101 756, annex C).
+inline bool label_character(char c) {
+    const int code = static_cast<unsigned char>(c);
+    return code >= 0x20 && code <= 0x7A && c != '$' && c != '\\' && c != '^' && c != '`';
+}
+
+// The character flag field: bit 15 stands for the first character. False when the short label is not made of characters of
+// the label in order, or is longer than 8.
+inline bool character_flags(std::string_view label, std::string_view short_label, unsigned& flags) {
+    if (label.size() > kLabelBytes || short_label.size() > 8) {
+        return false;
+    }
+    unsigned out = 0;
+    std::size_t at = 0;
+    for (const char c : short_label) {
+        at = label.find(c, at);
+        if (at == std::string_view::npos) {
+            return false;
+        }
+        out |= 0x8000U >> at;
+        ++at;
+    }
+    flags = out;
+    return true;
+}
+
+namespace detail {
+
+inline std::string check_label(const std::string& what, const std::string& label, const std::string& short_label) {
+    if (label.empty() || label.size() > kLabelBytes || !std::all_of(label.begin(), label.end(), label_character)) {
+        return what + " label must be 1 to 16 characters of the common ASCII and EBU Latin set";
+    }
+    unsigned flags = 0;
+    if (!character_flags(label, short_label, flags)) {
+        return what + " short label must be at most 8 characters of the label, in order";
+    }
+    return std::string();
+}
+
+inline void put16(Bytes& out, unsigned value) {
+    out.push_back(static_cast<std::uint8_t>((value >> 8) & 0xFFU));
+    out.push_back(static_cast<std::uint8_t>(value & 0xFFU));
+}
+
+// A FIG: header (type, length of the data field) and data field.
+inline Bytes fig(unsigned type, const Bytes& data) {
+    Bytes out;
+    out.reserve(data.size() + 1);
+    out.push_back(static_cast<std::uint8_t>((type << 5) | (data.size() & 0x1FU)));
+    out.insert(out.end(), data.begin(), data.end());
+    return out;
+}
+
+constexpr std::size_t kMaxFigData = kFibDataBytes - 1;
+
+inline Bytes label_fig(unsigned extension, unsigned identifier, const std::string& label, const std::string& short_label) {
+    Bytes data = {static_cast<std::uint8_t>(extension)};  // character set 0: EBU Latin
+    put16(data, identifier);
+    for (std::size_t i = 0; i < kLabelBytes; ++i) {
+        data.push_back(static_cast<std::uint8_t>(i < label.size() ? label[i] : 0));
+    }
+    unsigned flags = 0;
+    character_flags(label, short_label, flags);
+    put16(data, flags);
+    return fig(1, data);
+}
+
+}  // namespace detail
+
+// An empty string when the FIC can describe the ensemble, otherwise the first problem found.
+inline std::string validate(const Ensemble& e) {
+    if (e.eid == 0) {
+        return "ensemble id must not be 0";
+    }
+    std::string problem = detail::check_label("ensemble", e.label, e.short_label);
+    if (!problem.empty()) {
+        return problem;
+    }
+    if (e.sub_channels.empty() || e.sub_channels.size() > 64 || e.services.empty()) {
+        return "the ensemble needs 1 to 64 sub-channels and at least one service";
+    }
+    std::set<unsigned> sub_channel_ids;
+    unsigned units = 0;
+    for (const SubChannel& s : e.sub_channels) {
+        if (s.id > 63 || !sub_channel_ids.insert(s.id).second) {
+            return "sub-channel ids must be 0 to 63 and unique";
+        }
+        if (s.bitrate_kbps < 8 || s.bitrate_kbps > 1728 || s.bitrate_kbps % 8 != 0 || s.level < 1 || s.level > 4) {
+            return "a sub-channel needs a bit rate that is a multiple of 8 kbit/s and a protection level from 1 to 4";
+        }
+        units += capacity_units(s.bitrate_kbps, s.level);
+        if (units > kCapacityUnits) {
+            return "the sub-channels need more than 864 capacity units";
+        }
+    }
+    std::set<unsigned> service_ids;
+    for (const Service& service : e.services) {
+        if (service.sid == 0 || !service_ids.insert(service.sid).second) {
+            return "service ids must be non-zero and unique";
+        }
+        problem = detail::check_label("service", service.label, service.short_label);
+        if (!problem.empty()) {
+            return problem;
+        }
+        if (service.components.empty() || service.components.size() > 12) {
+            return "a service needs 1 to 12 components";
+        }
+        for (const Component& component : service.components) {
+            if (sub_channel_ids.count(component.subchannel_id) == 0) {
+                return "a component names a sub-channel that does not exist";
+            }
+            if (component.ascty > 63) {
+                return "audio service component type must be between 0 and 63";
+            }
+        }
+    }
+    return std::string();
+}
+
+inline Bytes fig_0_0(const Ensemble& e, unsigned cif_count) {
+    const unsigned count = cif_count % kCifCountModulus;
+    Bytes data = {0x00};
+    detail::put16(data, e.eid);
+    data.push_back(static_cast<std::uint8_t>((e.alarm ? 0x20U : 0U) | (count / 250U)));  // change flags 00
+    data.push_back(static_cast<std::uint8_t>(count % 250U));
+    return detail::fig(0, data);
+}
+
+// FIG 0/1 in the long form, as many FIGs as the sub-channels need. The ensemble must have been validated.
+inline std::vector<Bytes> fig_0_1(const Ensemble& e) {
+    std::vector<Bytes> out;
+    Bytes data = {0x01};
+    unsigned start = 0;
+    for (const SubChannel& s : e.sub_channels) {
+        if (data.size() + 4 > detail::kMaxFigData) {
+            out.push_back(detail::fig(0, data));
+            data = {0x01};
+        }
+        const unsigned size = capacity_units(s.bitrate_kbps, s.level);
+        detail::put16(data, (s.id << 10) | start);
+        detail::put16(data, 0x8000U | ((s.level - 1U) << 10) | size);  // long form, option 000
+        start += size;
+    }
+    out.push_back(detail::fig(0, data));
+    return out;
+}
+
+// FIG 0/2: each service whole in one FIG, several services per FIG when they fit. The ensemble must have been validated.
+inline std::vector<Bytes> fig_0_2(const Ensemble& e) {
+    std::vector<Bytes> out;
+    Bytes data = {0x02};
+    for (const Service& service : e.services) {
+        const std::size_t need = 3 + 2 * service.components.size();
+        if (data.size() + need > detail::kMaxFigData) {
+            out.push_back(detail::fig(0, data));
+            data = {0x02};
+        }
+        detail::put16(data, service.sid);
+        data.push_back(static_cast<std::uint8_t>(service.components.size()));
+        for (std::size_t i = 0; i < service.components.size(); ++i) {
+            const Component& c = service.components[i];
+            data.push_back(static_cast<std::uint8_t>(c.ascty));  // transport mechanism 00: stream audio
+            data.push_back(static_cast<std::uint8_t>((c.subchannel_id << 2) | (i == 0 ? 0x02U : 0U)));
+        }
+    }
+    out.push_back(detail::fig(0, data));
+    return out;
+}
+
+// A FIB from whole FIGs: end marker and zero padding when there is room, then the inverted CRC. The FIGs must fit.
+inline Fib make_fib(const Bytes& figs) {
+    Fib fib{};
+    const std::size_t size = std::min(figs.size(), kFibDataBytes);
+    std::copy_n(figs.begin(), size, fib.begin());
+    if (size < kFibDataBytes) {
+        fib[size] = 0xFF;
+    }
+    const std::uint16_t crc = edi::crc16(fib.data(), kFibDataBytes);
+    fib[30] = static_cast<std::uint8_t>(crc >> 8);
+    fib[31] = static_cast<std::uint8_t>(crc & 0xFF);
+    return fib;
+}
+
+// One FIG read back: its type and its data field.
+struct Fig {
+    unsigned type = 0;
+    Bytes data;
+};
+
+// Checks the CRC of a FIB of 32 bytes and splits it into its FIGs. False on a bad CRC or a FIG that does not fit.
+inline bool read_fib(const std::uint8_t* fib, std::vector<Fig>& out) {
+    const std::uint16_t crc = edi::crc16(fib, kFibDataBytes);
+    if (fib[30] != (crc >> 8) || fib[31] != (crc & 0xFF)) {
+        return false;
+    }
+    std::vector<Fig> figs;
+    std::size_t at = 0;
+    while (at < kFibDataBytes && fib[at] != 0xFF) {
+        const unsigned type = fib[at] >> 5;
+        const std::size_t length = fib[at] & 0x1FU;
+        if (length == 0 || length > kFibDataBytes - at - 1) {
+            return false;
+        }
+        figs.push_back({type, Bytes(fib + at + 1, fib + at + 1 + length)});
+        at += 1 + length;
+    }
+    out = std::move(figs);
+    return true;
+}
+
+// The carousel. Every period of 96 ms carries FIG 0/0 first, then the whole of FIG 0/1 and FIG 0/2; labels take the room
+// that is left, in turn, so that each one is sent at least once every kLabelPeriods periods. An ensemble that cannot meet
+// that is refused by configure().
+class Carousel {
+public:
+    // An empty string on success; otherwise the problem, and the carousel stays as it was.
+    std::string configure(const Ensemble& ensemble) {
+        const std::string problem = validate(ensemble);
+        if (!problem.empty()) {
+            return problem;
+        }
+        std::vector<Bytes> mci = fig_0_1(ensemble);
+        for (Bytes& figure : fig_0_2(ensemble)) {
+            mci.push_back(std::move(figure));
+        }
+        std::vector<Bytes> labels = {detail::label_fig(0, ensemble.eid, ensemble.label, ensemble.short_label)};
+        for (const Service& s : ensemble.services) {
+            labels.push_back(detail::label_fig(1, s.sid, s.label, s.short_label));
+        }
+        std::array<Bytes, kFibsPerPeriod> fibs;
+        if (!place(fig_0_0(ensemble, 0), mci, fibs)) {
+            return "the multiplex configuration does not fit in 96 ms of FIC";
+        }
+        std::size_t room = 0;
+        for (const Bytes& fib : fibs) {
+            room += (kFibDataBytes - fib.size()) / labels.front().size();
+        }
+        if (room * kLabelPeriods < labels.size()) {
+            return "the labels do not fit in the FIC at one repetition per second";
+        }
+        ensemble_ = ensemble;
+        mci_ = std::move(mci);
+        labels_ = std::move(labels);
+        next_label_ = 0;
+        cif_count_ = 0;
+        configured_ = true;
+        return std::string();
+    }
+
+    // The FIC of the next CIF (24 ms). False before a successful configure().
+    bool next(CifFic& out) {
+        if (!configured_) {
+            return false;
+        }
+        const std::size_t phase = cif_count_ % kCifsPerPeriod;
+        if (phase == 0) {
+            build_period();
+        }
+        for (std::size_t i = 0; i < kFibsPerCif; ++i) {
+            const Fib fib = make_fib(period_[phase * kFibsPerCif + i]);
+            std::copy(fib.begin(), fib.end(), out.begin() + static_cast<std::ptrdiff_t>(i * kFibBytes));
+        }
+        cif_count_ = (cif_count_ + 1) % kCifCountModulus;
+        return true;
+    }
+
+    unsigned cif_count() const { return cif_count_; }
+
+private:
+    static bool place(const Bytes& first, const std::vector<Bytes>& mci, std::array<Bytes, kFibsPerPeriod>& fibs) {
+        fibs = {};
+        fibs[0] = first;
+        std::size_t at = 0;
+        for (const Bytes& figure : mci) {
+            while (at < kFibsPerPeriod && fibs[at].size() + figure.size() > kFibDataBytes) {
+                ++at;
+            }
+            if (at == kFibsPerPeriod) {
+                return false;
+            }
+            fibs[at].insert(fibs[at].end(), figure.begin(), figure.end());
+        }
+        return true;
+    }
+
+    void build_period() {
+        place(fig_0_0(ensemble_, cif_count_), mci_, period_);
+        std::size_t sent = 0;
+        for (Bytes& fib : period_) {
+            while (sent < labels_.size() && fib.size() + labels_[next_label_].size() <= kFibDataBytes) {
+                fib.insert(fib.end(), labels_[next_label_].begin(), labels_[next_label_].end());
+                next_label_ = (next_label_ + 1) % labels_.size();
+                ++sent;
+            }
+        }
+    }
+
+    Ensemble ensemble_;
+    std::vector<Bytes> mci_;
+    std::vector<Bytes> labels_;
+    std::array<Bytes, kFibsPerPeriod> period_;
+    std::size_t next_label_ = 0;
+    unsigned cif_count_ = 0;
+    bool configured_ = false;
+};
+
+}  // namespace synwave::mux::fic

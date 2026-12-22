@@ -70,7 +70,12 @@ constexpr std::uint8_t kArNoCrcMajor1Minor0 = 0x10;
 // What a valid frame holds.
 struct Params {
     unsigned sequence = 0;
-    unsigned frame_counter = 0;       // 14 bits
+    unsigned frame_counter = 0;       // 0 to 4999
+    unsigned mode_id = 1;             // MID: 1 is mode I, 3 is mode III (the only one with a 128-byte FIC)
+    unsigned stat = 0xFF;
+    unsigned frame_phase = 0;
+    unsigned mnsc = 0;
+    bool with_rfud = false;
     bool with_deti = true;
     bool with_timestamp = false;
     bool with_fic = true;
@@ -83,14 +88,21 @@ struct Params {
 
 inline Bytes make_deti(const Params& p) {
     Bytes value;
-    unsigned flags = p.frame_counter & 0x3FFFU;
+    const unsigned counter = p.frame_counter % kFrameCountModulus;
+    unsigned flags = ((counter / 250U) << 8) | (counter % 250U);
     if (p.with_timestamp) {
         flags |= 0x8000U;
     }
     if (p.with_fic) {
         flags |= 0x4000U;
     }
+    if (p.with_rfud) {
+        flags |= 0x2000U;
+    }
     put16(value, flags);
+    value.push_back(static_cast<std::uint8_t>(p.stat));
+    value.push_back(static_cast<std::uint8_t>(((p.mode_id & 0x03U) << 6) | ((p.frame_phase & 0x07U) << 3)));
+    put16(value, p.mnsc);
     if (p.with_timestamp) {
         for (std::size_t i = 0; i < kTimestampBytes; ++i) {
             value.push_back(static_cast<std::uint8_t>(0xA0 + i));
@@ -100,6 +112,9 @@ inline Bytes make_deti(const Params& p) {
         for (std::size_t i = 0; i < p.fic_bytes; ++i) {
             value.push_back(static_cast<std::uint8_t>(i * 7 + p.frame_counter));
         }
+    }
+    if (p.with_rfud) {
+        value.insert(value.end(), kRfudBytes, 0xFF);
     }
     return make_tag("deti", value);
 }
@@ -148,7 +163,7 @@ inline std::vector<Bytes> make_stream(const Params& first, std::size_t count) {
     for (std::size_t i = 0; i < count; ++i) {
         out.push_back(make_frame(p));
         p.sequence = (p.sequence + 1U) & 0xFFFFU;
-        p.frame_counter = (p.frame_counter + 1U) & 0x3FFFU;
+        p.frame_counter = (p.frame_counter + 1U) % kFrameCountModulus;
     }
     return out;
 }
