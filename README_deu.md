@@ -60,16 +60,24 @@ SYNWAVE ist ein Projekt für einen digitalen FM- (87-108 MHz) und DAB-Sender und
 
 Es übernimmt Frames von SYNWAVE-ENCODER. Die Aufteilung von FM-Multiplex und Datendiensten mit dem FPGA ist noch nicht entschieden.
 
+### Umfang des ersten Laborschritts
+
+Nur FM, ein Träger, kein Leistungsverstärker. SYNWAVE-MUX erzeugt das FM-Composite (MPX) und die RDS-Daten; SYNWAVE-ENCODER bereitet nur Audio und Dienstsignalisierung auf. Alles läuft auf einem Host mit synthetischen Signalen; auf SYNWAVE-Hardware ist noch nichts gelaufen.
+
+### Composite-Modell
+
+`MpxEncoder` erzeugt pro Paar aus linkem und rechtem Sample ein Composite-Sample: die Mono-Summe, das 38-kHz-Differenzsignal, den 19-kHz-Pilotton (etwa 9 %) und RDS auf 57 kHz (das Dreifache des Pilottons, also an ihn gekoppelt). Ein Composite-Sample von 1,0 steht für den Referenzhub (höchstens 75 kHz). `rds.hpp` enthält die RDS-Blockcodierung, den Gruppenplaner und einen Decoder, den die Tests benutzen. Alle Einstellungen kommen aus einem Konfigurationstext, siehe `docs/examples/mux.conf`.
+
 ## 🔧 Was heute vorhanden ist
 
-Eine Prüfung der geplanten Frequenz gegen die FM- und DAB-Zielbänder in C++, mit Tests. Es gibt keinen Multiplexer.
+Eine Prüfung der geplanten Frequenz gegen die FM- und DAB-Zielbänder, das FM-Composite-Modell und der einfache RDS-Generator in C++, mit Host-Tests. Es gibt noch keinen DAB-Multiplexer und keine Verbindung zu den anderen Stufen.
 
 ## 📊 Projektstatus
 
 | Punkt | Stand |
 |---|---|
 | Grundgerüst, Tests und CI | 🟡 |
-| Funktionen | 💡 |
+| Funktionen | 🟡 |
 | Prüfung auf echter Hardware | 🔴 |
 
 🟡 begonnen, 💡 geplant, 🔴 nicht erfolgt.
