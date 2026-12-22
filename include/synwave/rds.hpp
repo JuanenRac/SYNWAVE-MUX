@@ -5,6 +5,7 @@
 // =============================================================================
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -22,6 +23,7 @@ constexpr std::array<std::uint32_t, 4> kOffsets = {0x0FC, 0x198, 0x168, 0x1B4}; 
 constexpr std::uint32_t kOffsetCPrime = 0x350;
 constexpr std::size_t kBlockBits = 26;
 constexpr std::size_t kGroupBits = 104;
+constexpr std::size_t kMaxRadioTextChars = 64;  // 16 segments of 4 characters
 constexpr int kPilotCyclesPerBit = 16;  // 19 kHz / 16 = 1187.5 bit/s
 
 // Remainder of the lowest `bits` bits of `value` (most significant first) divided by the generator.
@@ -56,7 +58,8 @@ public:
     explicit GroupScheduler(const MpxConfig& config) : config_(config) {
         ps_ = config.rds_ps;
         ps_.resize(8, ' ');
-        text_ = config.rds_radiotext;
+        // A configuration that was not validated must not push the segment number past the 4 bits it has in the group.
+        text_ = config.rds_radiotext.substr(0, kMaxRadioTextChars);
         if (!text_.empty() && text_.size() < 64) {
             text_.push_back('\r');
         }
@@ -77,8 +80,8 @@ public:
 
 private:
     std::uint16_t common_b(unsigned type) const {
-        return static_cast<std::uint16_t>((type << 12) | (config_.rds_tp ? 0x0400U : 0U) |
-                                          (static_cast<unsigned>(config_.rds_pty) << 5));
+        const unsigned pty = static_cast<unsigned>(std::clamp(config_.rds_pty, 0, 31));  // 5 bits, whatever the configuration
+        return static_cast<std::uint16_t>((type << 12) | (config_.rds_tp ? 0x0400U : 0U) | (pty << 5));
     }
 
     Group program_service(std::size_t segment) const {
