@@ -78,11 +78,27 @@ Solo FM, una portante, nessun amplificatore di potenza. SYNWAVE-MUX costruisce i
 - `include/synwave/edi_synth.hpp` genera trame sintetiche (valide a partire da pochi parametri, e i blocchi per romperle in un modo scelto) e un generatore casuale con seme per i test di tipo fuzz.
 - Tutti i limiti vengono da un testo di configurazione, vedi `docs/examples/edi.conf`.
 
-La struttura degli elementi DETI e di sottocanale è il modello del progetto e va verificata rispetto allo standard pubblicato prima di usarla con un flusso reale. Nulla di tutto ciò ha visto una vera sorgente EDI né è stato eseguito su hardware SYNWAVE. Non interviene alcun codec audio: l'audio arriva già codificato.
+L'elemento DETI segue ETSI TS 102 693 (figura 6): flag e contatore delle trame (FCTH modulo 20, FCT modulo 250), STAT, MID, FP, MNSC, poi la marca temporale facoltativa (8 byte), il FIC (96 byte, 128 in modo III, come indica MID) e RFUD (3 byte). Gli elementi facoltativi `info`, `nasc` e `frpd` sono accettati e non usati. Nulla di tutto ciò ha visto una vera sorgente EDI né è stato eseguito su hardware SYNWAVE. Non interviene alcun codec audio: l'audio arriva già codificato.
+
+### Canale di informazione veloce (FIC)
+
+`include/synwave/fic.hpp` crea il FIC di un ensemble DAB in modo di trasmissione I da un elenco di sottocanali e servizi (ETSI EN 300 401): 30 byte di FIG e un CRC in ogni FIB, tre FIB ogni 24 ms. `Carousel::next` dà i 96 byte del CIF successivo: FIG 0/0 per primo in uno ogni quattro, FIG 0/1 e FIG 0/2 per intero ogni 96 ms, e le etichette (FIG 1/0 e FIG 1/1) nello spazio che resta, ciascuna almeno una volta al secondo. Solo audio in modo stream con protezione dagli errori uguale, profilo A, e identificatori di servizio a 16 bit: ancora niente dati a pacchetto, tipo di programma, data e ora, annunci o collegamenti. Produce byte su un host.
+
+### Multiplex e uscita ETI ed EDI
+
+`include/synwave/multiplex.hpp` unisce il FIC al canale di servizio principale: ogni 24 ms `Multiplexer::next` dà una trama logica con i 96 byte di FIC e, per ogni sottocanale, i successivi bit rate per 3 byte dei dati inseriti (per il DAB+, le supertrame dell'encoder). Un sottocanale senza una trama intera invia zeri e conta uno svuotamento; la sua coda è limitata. `write_eti_ni` scrive la trama come ETI(NI) (ETSI ETS 300 799): parola di sincronismo, caratterizzazione della trama, caratterizzazione dei flussi, CRC dell'intestazione, flusso principale e il suo CRC, riempita fino a 6144 byte, senza marca temporale. `read_eti_ni` controlla tutto ciò ed è usato dai test.
+
+`include/synwave/edi_out.hpp` scrive la stessa trama come pacchetto AF con un elemento DETI e un elemento `est<n>` per ogni flusso (ETSI TS 102 693), che il lettore dell'ingresso EDI accetta. Solo modo I; nessuna marca temporale per reti isofrequenza. La codifica di canale e la modulazione non sono scritte.
+
+### Livello PFT e UDP
+
+`include/synwave/pft.hpp` taglia un pacchetto AF in frammenti PFT (ETSI TS 102 821, punto 7), con un CRC di intestazione e indirizzi di trasporto facoltativi, e li ricompone in qualsiasi ordine con memoria limitata. Con la FEC il pacchetto è protetto con Reed-Solomon RS(255,207) (`rs.hpp`, errori e cancellazioni) e interallacciato tra i frammenti, così che possono perdersi fino a 5 frammenti di ogni pacchetto, o alcuni byte possono essere errati. Un pacchetto viene consegnato solo se lunghezza AF e CRC sono corretti.
+
+`include/synwave/udp.hpp` invia i datagrammi su UDP IPv4. **L'invio è disattivato per impostazione predefinita** (`udp_enabled`); le impostazioni sono in `docs/examples/edi_out.conf`. Esercitato solo sull'indirizzo di loopback: non è stato scambiato nulla con altri apparati EDI.
 
 ## 🔧 Cosa c'è oggi
 
-Un controllo in C++ della frequenza prevista rispetto alle bande obiettivo FM e DAB, il modello del composito FM e il generatore RDS di base e il lettore dell'ingresso EDI, con test sull'host. Non esiste ancora un multiplexer DAB né un collegamento con gli altri stadi.
+In C++, con test sull'host: un controllo della frequenza prevista rispetto alle bande obiettivo FM e DAB, il modello del composito FM e il generatore RDS di base, il lettore dell'ingresso EDI, il generatore del FIC DAB, un multiplexer con uscita ETI ed EDI e il livello PFT. Il multiplexer non ha configurazione per dati a pacchetto, data e ora, annunci né collegamenti, e non è ancora connesso agli altri stadi.
 
 ## 📊 Stato del progetto
 

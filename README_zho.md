@@ -78,11 +78,27 @@ SYNWAVE 是一个数字 FM（87-108 MHz）与 DAB（174-230 MHz）发射机/激�
 - `include/synwave/edi_synth.hpp` 生成合成帧（由少量参数生成的有效帧，以及按所选方式破坏它们的构件），并提供带种子的随机生成器用于模糊式测试。
 - 所有限制都来自配置文本，见 `docs/examples/edi.conf`。
 
-DETI 项和子信道项的布局是项目自己的模型，在用于真实码流之前必须对照已发布的标准核对。以上内容尚未接触过真实的 EDI 源，也未在 SYNWAVE 硬件上运行过。不涉及音频编解码器：音频到达时已经编码。
+DETI 项遵循 ETSI TS 102 693（图 6）：标志和帧计数（FCTH 模 20，FCT 模 250）、STAT、MID、FP、MNSC，随后是可选的时间戳（8 字节）、FIC（96 字节，按 MID 指示在模式 III 下为 128 字节）和 RFUD（3 字节）。可选项 `info`、`nasc` 和 `frpd` 会被接受但不使用。以上内容尚未接触过真实的 EDI 源，也未在 SYNWAVE 硬件上运行过。不涉及音频编解码器：音频到达时已经编码。
+
+### 快速信息信道（FIC）
+
+`include/synwave/fic.hpp` 根据子信道和业务列表生成传输模式 I 的 DAB 复用集的 FIC（ETSI EN 300 401）：每个 FIB 含 30 字节 FIG 和一个 CRC，每 24 ms 三个 FIB。`Carousel::next` 给出下一个 CIF 的 96 字节：每四个中有一个以 FIG 0/0 开头，每 96 ms 发送完整的 FIG 0/1 和 FIG 0/2，标签（FIG 1/0 和 FIG 1/1）放在剩余空间里，每个至少每秒一次。仅支持等差错保护 A 档的流模式音频和 16 位业务标识符：尚无分组数据、节目类型、日期时间、插播或链接。它只在主机上生成字节。
+
+### 复用与 ETI、EDI 输出
+
+`include/synwave/multiplex.hpp` 将 FIC 与主业务信道合并：`Multiplexer::next` 每 24 ms 给出一个逻辑帧，包含 96 字节的 FIC，以及每个子信道已送入数据（DAB+ 时为编码器的超帧）中接下来的“比特率 × 3”字节。凑不满一帧的子信道发送零并记一次欠载；其队列有上限。`write_eti_ni` 将该帧写为 ETI(NI)（ETSI ETS 300 799）：同步字、帧特征、码流特征、帧头 CRC、主码流及其 CRC，填充到 6144 字节，不带时间戳。`read_eti_ni` 检查以上全部内容，供测试使用。
+
+`include/synwave/edi_out.hpp` 将同一帧写为 AF 包，含一个 DETI 项和每个码流一个 `est<n>` 项（ETSI TS 102 693），EDI 输入读取器可接受。仅模式 I；没有用于单频网的时间戳。信道编码和调制尚未编写。
+
+### PFT 层与 UDP
+
+`include/synwave/pft.hpp` 将 AF 包切分为 PFT 分片（ETSI TS 102 821 第 7 条），带帧头 CRC 和可选的传输地址，并可在有限内存内按任意顺序重组。启用 FEC 时，包以 Reed-Solomon RS(255,207)（`rs.hpp`，可处理错误和删除）保护并在分片间交织，因此每个包最多可丢失 5 个分片，或有部分字节出错。只有当 AF 长度和 CRC 正确时才交付包。
+
+`include/synwave/udp.hpp` 通过 IPv4 UDP 发送数据报。**发送默认关闭**（`udp_enabled`）；设置见 `docs/examples/edi_out.conf`。仅在环回地址上试过：尚未与其他 EDI 设备交换过任何数据。
 
 ## 🔧 当前内容
 
-用 C++ 检查计划频率是否落在 FM 和 DAB 目标频段内，另有 FM 复合信号模型和基础 RDS 生成器和 EDI 输入读取器，并附带主机测试。目前还没有 DAB 复用器，也尚未与其他环节连接。
+以 C++ 实现并附带主机测试：检查计划频率是否落在 FM 和 DAB 目标频段内、FM 复合信号模型和基础 RDS 生成器、EDI 输入读取器、DAB 的 FIC 生成器、带 ETI 和 EDI 输出的复用器以及 PFT 层。复用器没有分组数据、日期时间、插播或链接的配置，也尚未与其他环节连接。
 
 ## 📊 项目状态
 

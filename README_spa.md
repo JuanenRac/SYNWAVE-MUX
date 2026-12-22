@@ -78,11 +78,27 @@ Solo FM, una portadora, sin amplificador de potencia. SYNWAVE-MUX construye el c
 - `include/synwave/edi_synth.hpp` genera tramas sintéticas (válidas a partir de pocos parámetros, y las piezas para romperlas de una forma elegida) y un generador aleatorio con semilla para las pruebas de tipo fuzz.
 - Todos los límites salen de un texto de configuración, véase `docs/examples/edi.conf`.
 
-La disposición de los elementos DETI y de subcanal es el modelo del proyecto y debe contrastarse con el estándar publicado antes de usarla con un flujo real. Nada de esto ha visto una fuente EDI real ni se ha ejecutado en hardware SYNWAVE. No interviene ningún códec de audio: el audio llega ya codificado.
+El elemento DETI sigue ETSI TS 102 693 (figura 6): indicadores y contador de tramas (FCTH módulo 20, FCT módulo 250), STAT, MID, FP, MNSC y después la marca de tiempo opcional (8 bytes), el FIC (96 bytes, 128 en modo III, según diga MID) y RFUD (3 bytes). Los elementos opcionales `info`, `nasc` y `frpd` se aceptan y no se usan. Nada de esto ha visto una fuente EDI real ni se ha ejecutado en hardware SYNWAVE. No interviene ningún códec de audio: el audio llega ya codificado.
+
+### Canal de información rápida (FIC)
+
+`include/synwave/fic.hpp` genera el FIC de un múltiplex DAB en modo de transmisión I a partir de una lista de subcanales y servicios (ETSI EN 300 401): 30 bytes de FIG y un CRC en cada FIB, tres FIB cada 24 ms. `Carousel::next` entrega los 96 bytes del siguiente CIF: FIG 0/0 primero en uno de cada cuatro, FIG 0/1 y FIG 0/2 completos cada 96 ms, y las etiquetas (FIG 1/0 y FIG 1/1) en el hueco que queda, cada una al menos una vez por segundo. Solo audio en modo flujo con protección de error igual, perfil A, e identificadores de servicio de 16 bits: todavía sin datos por paquetes, tipo de programa, fecha y hora, anuncios ni enlaces. Produce bytes en un equipo anfitrión.
+
+### Múltiplex y salida ETI y EDI
+
+`include/synwave/multiplex.hpp` une el FIC con el canal principal de servicio: cada 24 ms `Multiplexer::next` entrega una trama lógica con los 96 bytes de FIC y, para cada subcanal, los siguientes tasa binaria por 3 bytes de los datos que se le han metido (en DAB+, las supertramas del codificador). Un subcanal sin una trama completa envía ceros y cuenta un vaciado; su cola está limitada. `write_eti_ni` escribe la trama como ETI(NI) (ETSI ETS 300 799): palabra de sincronía, caracterización de trama, caracterización de flujos, CRC de cabecera, flujo principal y su CRC, rellenado hasta 6144 bytes, sin marca de tiempo. `read_eti_ni` comprueba todo ello y lo usan las pruebas.
+
+`include/synwave/edi_out.hpp` escribe la misma trama como un paquete AF con un elemento DETI y un elemento `est<n>` por cada flujo (ETSI TS 102 693), que el lector de entrada EDI acepta. Solo modo I; sin marcas de tiempo para redes de frecuencia única. La codificación de canal y la modulación no están escritas.
+
+### Capa PFT y UDP
+
+`include/synwave/pft.hpp` corta un paquete AF en fragmentos PFT (ETSI TS 102 821, apartado 7), con CRC de cabecera y direcciones de transporte opcionales, y los vuelve a unir en cualquier orden con memoria acotada. Con FEC el paquete se protege con Reed-Solomon RS(255,207) (`rs.hpp`, errores y borrados) y se entrelaza entre los fragmentos, de modo que pueden perderse hasta 5 fragmentos de cada paquete, o llegar mal algunos bytes. Un paquete solo se entrega si su longitud AF y su CRC son correctos.
+
+`include/synwave/udp.hpp` envía los datagramas por UDP sobre IPv4. **El envío está apagado por defecto** (`udp_enabled`); los ajustes están en `docs/examples/edi_out.conf`. Solo se ha ejercitado en la dirección de bucle local: no se ha intercambiado nada con otro equipo EDI.
 
 ## 🔧 Qué hay hoy
 
-Una comprobación en C++ de la frecuencia prevista frente a las bandas objetivo FM y DAB, el modelo del compuesto FM y el generador RDS básico y el lector de entrada EDI, con pruebas en el equipo anfitrión. No hay multiplexor DAB ni conexión con las demás etapas todavía.
+En C++ y con pruebas en el equipo anfitrión: una comprobación de la frecuencia prevista frente a las bandas objetivo FM y DAB, el modelo del compuesto FM y el generador RDS básico, el lector de entrada EDI, el generador del FIC de DAB, un multiplexor con salida ETI y EDI y la capa PFT. El multiplexor no tiene configuración de datos por paquetes, fecha y hora, anuncios ni enlaces, y todavía no está conectado con las demás etapas.
 
 ## 📊 Estado del proyecto
 
