@@ -78,11 +78,27 @@ FM only, one carrier, no power amplifier. SYNWAVE-MUX builds the FM composite (M
 - `include/synwave/edi_synth.hpp` generates synthetic frames (valid ones from a few parameters, and the building blocks to break them in a chosen way) and a seeded random generator for the fuzz-style tests.
 - All limits come from a configuration text, see `docs/examples/edi.conf`.
 
-The layout of the DETI and sub-channel items is the project's model and has to be checked against the published standard before it is used with a real stream. Nothing here has seen a real EDI source or run on SYNWAVE hardware. No audio codec is involved: the audio arrives already coded.
+The DETI item follows ETSI TS 102 693 (figure 6): flags and frame count (FCTH modulo 20, FCT modulo 250), STAT, MID, FP, MNSC, then the optional time stamp (8 bytes), FIC (96 bytes, 128 in mode III, as MID says) and RFUD (3 bytes). The optional items `info`, `nasc` and `frpd` are accepted and not used. Nothing here has seen a real EDI source or run on SYNWAVE hardware. No audio codec is involved: the audio arrives already coded.
+
+### Fast Information Channel
+
+`include/synwave/fic.hpp` makes the FIC of a DAB ensemble in transmission mode I from a list of sub-channels and services (ETSI EN 300 401): 30 bytes of FIGs and a CRC in each FIB, three FIBs for each 24 ms. `Carousel::next` gives the 96 bytes of the next CIF: FIG 0/0 first in every fourth one, the whole of FIG 0/1 and FIG 0/2 in every 96 ms, and the labels (FIG 1/0 and FIG 1/1) in the room that is left, each at least once a second. Audio in stream mode with equal error protection, profile A, and 16-bit service identifiers only: no packet data, no programme type, date and time, announcements or linking yet. It makes bytes on a host.
+
+### Multiplex, ETI and EDI output
+
+`include/synwave/multiplex.hpp` joins the FIC with the main service channel: every 24 ms `Multiplexer::next` gives one logical frame with the 96 bytes of FIC and, for each sub-channel, the next bit rate times 3 bytes of the data pushed into it (for DAB+, the super frames of the encoder). A sub-channel without a whole frame sends zeros and counts an underrun; its queue is limited. `write_eti_ni` writes the frame as ETI(NI) (ETSI ETS 300 799): sync word, frame characterisation, stream characterisation, header CRC, main stream and its CRC, padded to 6144 bytes, without a time stamp. `read_eti_ni` checks all of that and is used by the tests.
+
+`include/synwave/edi_out.hpp` writes the same frame as an AF packet with a DETI item and one `est<n>` item for each stream (ETSI TS 102 693), which the EDI input reader accepts. Mode I only; no time stamps for single-frequency networks. The channel coding and the modulation are not written.
+
+### PFT layer and UDP
+
+`include/synwave/pft.hpp` cuts an AF packet into PFT fragments (ETSI TS 102 821 clause 7), with a header CRC and optional transport addresses, and puts them back together in any order with bounded memory. With FEC the packet is protected with Reed-Solomon RS(255,207) (`rs.hpp`, errors and erasures) and interleaved across the fragments, so that up to 5 fragments of each packet may be lost, or some bytes may be wrong. A packet is delivered only when its AF length and CRC are right.
+
+`include/synwave/udp.hpp` sends the datagrams over IPv4 UDP. **Sending is off by default** (`udp_enabled`); the settings are in `docs/examples/edi_out.conf`. It has been exercised on the loopback address only: nothing has been exchanged with other EDI equipment.
 
 ## 🔧 What is here today
 
-A check of the planned frequency against the FM and DAB target bands, the FM composite model and the basic RDS generator and the EDI input reader, in C++, with host tests. There is no DAB multiplexer and no connection to the other stages yet.
+A check of the planned frequency against the FM and DAB target bands, the FM composite model and the basic RDS generator, the EDI input reader, the DAB FIC generator, a multiplexer with ETI and EDI output and the PFT layer, in C++, with host tests. The multiplexer has no configuration of packet data, date and time, announcements or linking, and it is not connected to the other stages yet.
 
 ## 📊 Project status
 

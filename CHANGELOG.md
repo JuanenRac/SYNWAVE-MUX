@@ -17,6 +17,10 @@ All notable changes to this project are documented here.
 - The DETI item of the EDI input now follows ETSI TS 102 693: the frame count is FCTH and FCT, the ETI header (STAT, MID, FP, MNSC) is read, RFUD is accepted and the size of the FIC must agree with the transmission mode. Before, a conforming frame was rejected as a bad DETI item.
 - The optional TAG items `info`, `nasc` and `frpd` are accepted and ignored instead of rejected as unknown.
 
+### Changed
+
+- README (eight languages) brought up to date from the shared sources: the FIC, the DAB multiplexer with ETI and EDI output, PFT with FEC and the current EDI input.
+
 ## [0.0.2] - First release
 
 ### Added
