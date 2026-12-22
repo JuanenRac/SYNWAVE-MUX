@@ -18,14 +18,16 @@ namespace synwave::mux::edi {
 
 // Model of the EDI input (an ensemble transport interface frame from an external DAB+ encoder or multiplexer): the AF layer
 // (header, TAG packet, CRC) and the TAG items of a DETI frame. It is a strict reader written for the simulator: any frame
-// that is not exactly what the settings allow is rejected with a named reason. The field layout of the DETI and sub-channel
-// items is the project's model of the transport, to be reconciled with the published standard before it is used with a
-// real stream; nothing here has seen a real EDI source.
+// that is not exactly what the settings allow is rejected with a named reason. The DETI and sub-channel items follow
+// ETSI TS 102 693 (clauses 5.1.3 and 5.1.5); nothing here has seen a real EDI source.
 
 constexpr std::size_t kAfHeaderBytes = 10;  // SYNC(2) LEN(4) SEQ(2) AR(1) PT(1)
 constexpr std::size_t kCrcBytes = 2;
 constexpr std::size_t kTagHeaderBytes = 8;  // name(4) length in bits(4)
-constexpr std::size_t kTimestampBytes = 8;
+constexpr std::size_t kTimestampBytes = 8;      // ATST: UTCO(1) seconds(4) TSTA(3)
+constexpr std::size_t kDetiHeaderBytes = 6;     // flags and frame count(2), STAT, MID/FP, MNSC(2)
+constexpr std::size_t kRfudBytes = 3;
+constexpr unsigned kFrameCountModulus = 5000;   // FCTH (modulo 20) times 250 plus FCT (modulo 250)
 
 // Settings of the reader. The defaults are the strictest usable ones. Every value can be set from a configuration text
 // (see parse_edi_config and docs/examples/edi.conf).
@@ -139,7 +141,12 @@ struct Frame {
     unsigned protocol_minor = 0;
     bool has_deti = false;
     bool has_timestamp = false;
-    unsigned frame_counter = 0;  // 14 bits of the DETI item
+    unsigned frame_counter = 0;  // frame count of the DETI item, 0 to 4999
+    unsigned stat = 0;           // error field of the ETI header
+    unsigned mode_id = 0;        // MID: 1, 2, 3 are modes I, II, III and 0 is mode IV
+    unsigned frame_phase = 0;    // FP, 0 to 7
+    unsigned mnsc = 0;
+    std::vector<std::uint8_t> rfud;
     std::vector<std::uint8_t> timestamp;
     std::vector<std::uint8_t> fic;
     std::vector<SubChannel> sub_channels;
@@ -336,26 +343,42 @@ inline ReadResult read_frame(const EdiConfig& config, const std::uint8_t* data, 
             if (frame.has_deti) {
                 return reject(Error::DuplicateTag);
             }
-            if (length < 2) {
+            if (length < kDetiHeaderBytes) {
                 return reject(Error::BadDeti);
             }
             const unsigned flags = be16(value);
             const bool timestamp = (flags & 0x8000U) != 0;
             const bool fic = (flags & 0x4000U) != 0;
-            const std::size_t need = 2 + (timestamp ? kTimestampBytes : 0) + (fic ? config.fic_bytes : 0);
+            const bool rfud = (flags & 0x2000U) != 0;
+            const unsigned high = (flags >> 8) & 0x1FU;
+            const unsigned low = flags & 0xFFU;
+            const unsigned mode_id = static_cast<unsigned>(value[3]) >> 6;
+            const std::size_t fic_size = mode_id == 3 ? 128U : 96U;  // the mode sets the size of the FIC
+            if (high >= 20 || low >= 250 || (fic && fic_size != config.fic_bytes)) {
+                return reject(Error::BadDeti);
+            }
+            const std::size_t need = kDetiHeaderBytes + (timestamp ? kTimestampBytes : 0) + (fic ? fic_size : 0) + (rfud ? kRfudBytes : 0);
             if (length != need) {
                 return reject(Error::BadDeti);
             }
             frame.has_deti = true;
             frame.has_timestamp = timestamp;
-            frame.frame_counter = flags & 0x3FFFU;
-            std::size_t at = 2;
+            frame.frame_counter = high * 250U + low;
+            frame.stat = value[2];
+            frame.mode_id = mode_id;
+            frame.frame_phase = (static_cast<unsigned>(value[3]) >> 3) & 0x07U;
+            frame.mnsc = be16(value + 4);
+            std::size_t at = kDetiHeaderBytes;
             if (timestamp) {
                 frame.timestamp.assign(value + at, value + at + kTimestampBytes);
                 at += kTimestampBytes;
             }
             if (fic) {
-                frame.fic.assign(value + at, value + at + config.fic_bytes);
+                frame.fic.assign(value + at, value + at + fic_size);
+                at += fic_size;
+            }
+            if (rfud) {
+                frame.rfud.assign(value + at, value + at + kRfudBytes);
             }
         } else if (tag_name[0] == 'e' && tag_name[1] == 's' && tag_name[2] == 't') {
             const unsigned index = static_cast<unsigned char>(tag_name[3]);
@@ -380,8 +403,8 @@ inline ReadResult read_frame(const EdiConfig& config, const std::uint8_t* data, 
             }
             sub.data.assign(value + 3, value + length);
             frame.sub_channels.push_back(std::move(sub));
-        } else if (tag_name == "*dmy") {
-            // padding: any content
+        } else if (tag_name == "*dmy" || tag_name == "info" || tag_name == "nasc" || tag_name == "frpd") {
+            // padding, and the optional items of TS 102 693 clause 5.2 that this reader does not use
         } else if (!config.allow_unknown_tags) {
             return reject(Error::UnknownTag);
         }

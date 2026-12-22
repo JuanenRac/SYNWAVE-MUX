@@ -148,14 +148,15 @@ int main() {
     CHECK(stamp.ok() && stamp.frame.has_timestamp && stamp.frame.fic.empty());
     CHECK(stamp.frame.timestamp.size() == kTimestampBytes && stamp.frame.timestamp[0] == 0xA0 && stamp.frame.timestamp[7] == 0xA7);
     Params last_counter;
-    last_counter.frame_counter = 0x3FFF;
+    last_counter.frame_counter = 4999;
     const ReadResult counted = read_frame(strict, make_frame(last_counter));
-    CHECK(counted.ok() && counted.frame.frame_counter == 0x3FFF);
-    CHECK(counted.frame.fic.size() == 96 && counted.frame.fic[1] == static_cast<std::uint8_t>(7 + 0x3FFF));
+    CHECK(counted.ok() && counted.frame.frame_counter == 4999);
+    CHECK(counted.frame.fic.size() == 96 && counted.frame.fic[1] == static_cast<std::uint8_t>(7 + 4999));
     EdiConfig wide_fic = strict;
     wide_fic.fic_bytes = 128;
     Params wide;
     wide.fic_bytes = 128;
+    wide.mode_id = 3;
     wide.with_timestamp = true;
     const ReadResult wide_read = read_frame(wide_fic, make_frame(wide));
     CHECK(wide_read.ok() && wide_read.frame.fic.size() == 128 && wide_read.frame.timestamp.size() == kTimestampBytes);
