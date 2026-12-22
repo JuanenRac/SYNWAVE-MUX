@@ -10,6 +10,9 @@ All notable changes to this project are documented here.
 - Basic RDS generator and reader in `include/synwave/rds.hpp`: 26-bit blocks with check words and offset words, differential coding at 1187.5 bit/s, groups 0A (program service name) and 2A (radio text), and a decoder that finds block boundaries and drops groups with a bad block.
 - Configuration text for the composite and the RDS data (`include/synwave/mpx_config.hpp`, example in `docs/examples/mux.conf`): sample rate, reference deviation, stereo, audio, pilot and RDS levels, program identification, name, radio text, program type and flags. The defaults are conservative (RDS off) and the levels are validated (pilot 8 to 10 %, total at most the full composite).
 - Host tests on synthetic signals: pilot level, stereo separation (60 dB or better), RDS level, groups read back without error from two seconds of composite, largest deviation never above 75 kHz, offset words against the published syndrome table, configuration parsing and limits. Nothing is measured on a transmitter.
+- EDI input model (`include/synwave/edi.hpp`, documented in `docs/ARCHITECTURE.md`, settings in `docs/examples/edi.conf`): strict reader of the AF layer (sync, length, sequence, version, CRC-16) and of the TAG items of a frame (protocol, DETI, sub-channel streams), with named rejection reasons, limits on size and item count, and a stream reader that checks the sequence numbers. All limits come from the configuration text.
+- Synthetic EDI frame generator (`include/synwave/edi_synth.hpp`): valid frames from a few parameters, building blocks for invalid ones and a seeded random generator.
+- Host tests for the EDI input (`tests/test_edi.cpp`): valid frames read back, every kind of rejection, every cut and every flipped bit of a frame rejected, seeded fuzzing, sequence handling and the settings text.
 
 ### Changed
 
