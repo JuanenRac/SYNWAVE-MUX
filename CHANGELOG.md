@@ -16,6 +16,7 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- README in eight languages: what the repository holds today (the FM composite and the RDS generator) and its features marked as started.
 - The name and e-mail of the author are now in the file headers and in an author section of the README in the eight languages.
 - README (eight languages): SYNWAVE-UPDATER added to the related repositories.
 - The workflows use the newer pinned versions of the actions they call.
