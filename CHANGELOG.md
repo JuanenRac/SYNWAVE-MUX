@@ -7,6 +7,8 @@ All notable changes to this project are documented here.
 ### Added
 
 - RDS: alternative frequencies (method A), clock-time (4A), Enhanced Other Networks (14A and 14B), radio text A/B flag, traffic flags, a group order that can be set (`rds_sequence`), and new content while the stream runs (`BitStream::update`, `MpxEncoder::update_rds`). Settings `rds_af`, `rds_ct`, `rds_ct_offset`, `rds_eon1_...` to `rds_eon4_...`. Host tests read the groups back from the coded bits (`tests/test_rds_services.cpp`); no receiver has read them.
+- Simulated single frequency network (`include/synwave/sfn.hpp`): reading of the time stamps, static delay of each site, late, early, duplicate and missing frames, a simulated clock with holdover, a latched mute and a check against the guard interval, with tests of two sites from a fixed seed (`tests/test_sfn.cpp`). Host model only; nothing is emitted and `synwave-muxd` does not use it.
+- `time_holdover_s` in the settings of `synwave-muxd` and `time_reference` in its state file.
 - Two network paths for EDI: the output can send every datagram to a second address (`udp2_address`, `udp2_port`) and a UDP input can have a second path (`input2.N`, `redundancy_window`) whose packets are joined, once and in order (`include/synwave/redundancy.hpp`). Plain AF and PFT fragments. Tried on the host and over the loopback address only.
 - Sequence and loss statistics of network inputs (`include/synwave/link_stats.hpp`): lost, repeated, late and restarted numbering, and figures for each path, in the state file of `synwave-muxd`.
 - Fault injection for the host tests (`include/synwave/fault.hpp`): loss, bursts, repetition, delay, damage and truncation from a fixed seed, and tests of what the two paths and the Reed-Solomon protection recover (`tests/test_edi_redundancy.cpp`).
@@ -33,6 +35,7 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- With `require_synced_clock = on`, `synwave-muxd` also checks the clock while running and leaves the time stamps out once it has been without its source for longer than `time_holdover_s` (default 0). Before, it only checked at start.
 - README (eight languages) brought up to date from the shared sources: the FIC, the DAB multiplexer with ETI and EDI output, PFT with FEC and the current EDI input.
 
 ## [0.0.2] - First release
