@@ -96,6 +96,11 @@ int merging() {
     Bytes bad = packets[0];
     bad[8] = static_cast<std::uint8_t>(bad[8] & 0x7F);  // the CRC flag lost on the way
     CHECK(!link::sound_af(bad) && !link::sound_af(Bytes{'A', 'F'}));
+    // Something that is neither a packet nor a fragment is counted and not handed on.
+    link::Receiver one;
+    std::vector<Bytes> nothing;
+    one.feed(0, Bytes{'X', 'F', 0, 0}, nothing);
+    CHECK(nothing.empty() && one.path(0).damaged == 1);
     return 0;
 }
 

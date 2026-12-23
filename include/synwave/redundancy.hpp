@@ -118,11 +118,11 @@ struct ReceiverConfig {
 struct PathStats {
     std::size_t datagrams = 0;
     std::size_t damaged = 0;  // a bad fragment, a packet that could not be rebuilt or a bad AF packet
-    std::size_t bad_fragments = 0;  // the part of `damaged` that is PFT: nothing was handed on for it
+    std::size_t bad_fragments = 0;  // the part of `damaged` for which nothing was handed on (PFT and unknown datagrams)
     SequenceStats packets;    // the sound AF packets this path brought by itself
 };
 
-// With one path every packet is delivered as it comes (a damaged one too, for the reader to reject) and only counted.
+// With one path every AF packet is delivered as it comes (a damaged one too, for the reader to reject) and only counted.
 // With two paths only sound packets are delivered, each once and in order.
 class Receiver {
 public:
@@ -154,8 +154,11 @@ public:
                     merge_.push(both.packet, out);
                 }
             }
-        } else {
+        } else if (datagram.size() >= 2 && datagram[0] == 'A' && datagram[1] == 'F') {
             take(path, datagram, out);
+        } else {
+            ++stats.damaged;  // neither a packet nor a fragment
+            ++stats.bad_fragments;
         }
     }
 
