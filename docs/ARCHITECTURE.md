@@ -14,23 +14,6 @@ FM only, one carrier, no power amplifier. SYNWAVE-MUX builds the FM composite (M
 
 `MpxEncoder` makes one composite sample per left/right sample pair: the mono sum, the 38 kHz difference signal, the 19 kHz pilot (about 9 %) and RDS on 57 kHz (three times the pilot, so locked to it). A composite sample of 1.0 stands for the reference deviation (75 kHz at most). `rds.hpp` holds the RDS block coding, the group scheduler and a decoder used by the tests. All settings come from a configuration text, see `docs/examples/mux.conf`.
 
-## RDS
-
-| Data | Groups | Notes |
-|---|---|---|
-| PI, PTY, TP | all | |
-| PS, TA, music/speech, stereo flag | 0A | one of the four segments in each |
-| AF (method A, at most 25) | 0A | |
-| Radio text (64 characters) | 2A | the A/B flag flips when the text changes |
-| Clock-time | 4A | UTC and a local offset; only after `set_clock`, at the change of minute |
-| Other networks (EON, at most 4 stations) | 14A, 14B | PI, PS, PTY, TP, TA and AF; 14B when an announcement starts |
-
-`update` (on `BitStream`) and `update_rds` (on `MpxEncoder`) change the content from the next group on. The order of the groups is 0A and 2A in turns, with a 14A after two of each when there are other stations, or the one of `rds_sequence`. Characters are printable ASCII; the RDS character table differs from ASCII at `$`, `^`, the grave accent and `~`, so avoid those four.
-
-`encoder_settings` of SYNWAVE-SERVER is text in this format. No program in this repository fetches it or runs the composite in real time, so a person has to carry it over.
-
-Not verified: no receiver and no independent decoder has read this stream; the tests read it with code of this repository. PTYN, TMC, RT+, paging, ODA, method B of alternative frequencies and the RDS2 subcarriers are not made.
-
 ## EDI input
 
 `include/synwave/edi.hpp` is the model of a DAB+ multiplex arriving as EDI from an external encoder or multiplexer, so that SYNWAVE can transmit and monitor a multiplex whose audio was coded elsewhere. The reader is strict: a frame that is not exactly what the settings allow is rejected with a named reason (`Error`), and nothing is repaired.
@@ -51,7 +34,13 @@ The DETI item follows ETSI TS 102 693 (figure 6): flags and frame count (FCTH mo
 
 `include/synwave/multiplex.hpp` joins the FIC with the main service channel: every 24 ms `Multiplexer::next` gives one logical frame with the 96 bytes of FIC and, for each sub-channel, the next bit rate times 3 bytes of the data pushed into it (for DAB+, the super frames of the encoder). A sub-channel without a whole frame sends zeros and counts an underrun; its queue is limited. `write_eti_ni` writes the frame as ETI(NI) (ETSI ETS 300 799): sync word, frame characterisation, stream characterisation, header CRC, main stream and its CRC, padded to 6144 bytes, with a time stamp when the frame has a time. `read_eti_ni` checks all of that and is used by the tests.
 
-`include/synwave/edi_out.hpp` writes the same frame as an AF packet with a DETI item and one `est<n>` item for each stream (ETSI TS 102 693), which the EDI input reader accepts. Mode I only; the time stamps have not been tried in a single-frequency network. The channel coding and the modulation follow below.
+`include/synwave/edi_out.hpp` writes the same frame as an AF packet with a DETI item and one `est<n>` item for each stream (ETSI TS 102 693), which the EDI input reader accepts. Mode I only; the time stamps have not been tried in a single-frequency network.
+
+## PFT layer and UDP
+
+`include/synwave/pft.hpp` cuts an AF packet into PFT fragments (ETSI TS 102 821 clause 7), with a header CRC and optional transport addresses, and puts them back together in any order with bounded memory. With FEC the packet is protected with Reed-Solomon RS(255,207) (`rs.hpp`, errors and erasures) and interleaved across the fragments, so that up to 5 fragments of each packet may be lost, or some bytes may be wrong. A packet is delivered only when its AF length and CRC are right.
+
+`include/synwave/udp.hpp` sends the datagrams over IPv4 UDP. **Sending is off by default** (`udp_enabled`); the settings are in `docs/examples/edi_out.conf`. It has been exercised on the loopback address only: nothing has been exchanged with other EDI equipment.
 
 ## Channel coding and OFDM model
 
@@ -63,22 +52,16 @@ Limits: no unequal error protection nor set B, no transmitter identification (TI
 
 `include/synwave/multiplex_config.hpp` reads the ensemble, its sub-channels and services from a sectioned text (`docs/examples/multiplex.conf`) and refuses what the FIC cannot carry, naming the line.
 
-## PFT layer and UDP
-
-`include/synwave/pft.hpp` cuts an AF packet into PFT fragments (ETSI TS 102 821 clause 7), with a header CRC and optional transport addresses, and puts them back together in any order with bounded memory. With FEC the packet is protected with Reed-Solomon RS(255,207) (`rs.hpp`, errors and erasures) and interleaved across the fragments, so that up to 5 fragments of each packet may be lost, or some bytes may be wrong. A packet is delivered only when its AF length and CRC are right.
-
-`include/synwave/udp.hpp` sends the datagrams over IPv4 UDP. **Sending is off by default** (`udp_enabled`); the settings are in `docs/examples/edi_out.conf`. It has been exercised on the loopback address only: nothing has been exchanged with other EDI equipment.
-
 ## Two paths, statistics and faults
 
 `include/synwave/link_stats.hpp` follows the AF sequence numbers (lost, repeated, late, restarted source). `include/synwave/redundancy.hpp` receives a stream over one or two paths and delivers each packet once and in order; how it is used and what it does not do is in `docs/RUNNING.md`. `include/synwave/fault.hpp` is a simulated path that loses, repeats, delays and damages datagrams from a seed, for the host tests (`tests/test_edi_redundancy.cpp`). All of it runs on a computer.
 
-## Today
-
-A check of the planned frequency against the FM and DAB target bands, the FM composite model and the basic RDS generator, the EDI input reader, the DAB FIC generator, a multiplexer with ETI and EDI output, the PFT layer, the configuration text of the multiplex and a reference model of the channel coding and OFDM, in C++, with host tests. The multiplexer has no packet data and no linking; the service below connects it to sources by file or network.
-
 ## Service
 
 `synwave-muxd` (`include/synwave/service.hpp`) runs the multiplexer continuously: inputs by file, TCP or UDP, outputs to files and the network, time stamps and service information. It is described in `docs/RUNNING.md`.
+
+## Today
+
+A check of the planned frequency against the FM and DAB target bands, the FM composite model and the basic RDS generator, the EDI input reader, the DAB FIC generator, a multiplexer with ETI and EDI output, the PFT layer, the configuration text of the multiplex and a reference model of the channel coding and OFDM, in C++, with host tests. A service connects the multiplexer to sources by file or network, with time stamps and optional service information. The multiplexer has no packet data and no linking. Nothing has been exchanged with other equipment. EDI can also go over two network paths, joined at the input, with loss statistics and fault injection for the tests; tried on the host and over the loopback address only. A single frequency network and the loss of the time reference are simulated too, on a host only; nothing is emitted.
 
 ![Architecture](../images/architecture.svg)
