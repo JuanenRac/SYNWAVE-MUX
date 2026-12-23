@@ -55,6 +55,7 @@ if(NOT MSVC)
 endif()
 synwave_test(test_fig_information)
 synwave_test(test_time)
+synwave_test(test_sfn)
 synwave_test(test_service)
 target_compile_definitions(test_service PRIVATE SYNWAVE_MUX_EXAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/docs/examples")
 add_test(NAME muxd_example

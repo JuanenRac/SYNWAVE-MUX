@@ -11,6 +11,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -72,6 +73,7 @@ struct ServiceConfig {
     unsigned tai_utc = 37;
     std::uint32_t tist_offset_ms = 0;  // added to the time of each frame
     bool require_synced_clock = false;
+    std::uint32_t time_holdover_s = 0;  // with the above: how long time stamps go on after the clock loses its source
     std::int64_t start_time = 0;  // Unix seconds of the first frame; 0 takes the clock of the system
     std::uint32_t prebuffer_frames = 5;
     std::uint32_t buffer_frames = 100;
@@ -193,6 +195,8 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
             count(c.tist_offset_ms, 0, 600000);
         } else if (key == "require_synced_clock") {
             ok = synwave::mux::detail::to_bool(value, c.require_synced_clock);
+        } else if (key == "time_holdover_s") {
+            count(c.time_holdover_s, 0, 86400);
         } else if (key == "start_time") {
             ok = synwave::mux::detail::to_unsigned(value, 10, whole) && (whole == 0 || whole >= 946684800UL);
             c.start_time = static_cast<std::int64_t>(whole);
@@ -329,6 +333,9 @@ struct Input {
 
 class Service {
 public:
+    // Asked whether the clock of the system is synchronised; the tests give their own answer. Set it before open().
+    void set_clock_probe(std::function<std::optional<bool>()> probe) { clock_probe_ = std::move(probe); }
+
     // `directory` is where relative paths start. An empty string on success; otherwise the problem and nothing runs.
     std::string open(const ServiceConfig& config, const std::string& directory, std::int64_t unix_ms) {
         config_ = config;
@@ -358,7 +365,7 @@ public:
                 return "input." + std::to_string(entry.first) + " names a sub-channel that does not exist";
             }
         }
-        if (config.require_synced_clock && dab::clock_synchronised() != std::optional<bool>(true)) {
+        if (config.require_synced_clock && clock_probe_() != std::optional<bool>(true)) {
             return "the system clock is not synchronised (require_synced_clock)";
         }
         inputs_.clear();
@@ -431,6 +438,7 @@ public:
         start_ms_ = config.start_time != 0 ? config.start_time * 1000 : unix_ms;
         start_ms_ -= start_ms_ % dab::kFrameMs;
         frames_ = 0;
+        clock_lost_ms_.reset();
         open_ = true;
         return std::string();
     }
@@ -469,12 +477,32 @@ public:
         if (!multiplexer_.next(frame)) {
             return false;
         }
-        if (config_.time_stamps) {
+        if (config_.require_synced_clock && frames_ % 42 == 0) {  // about once a second
+            if (clock_probe_() == std::optional<bool>(true)) {
+                clock_lost_ms_.reset();
+            } else if (!clock_lost_ms_) {
+                clock_lost_ms_ = next_frame_ms();
+            }
+        }
+        if (config_.time_stamps && std::string_view(time_reference()) != "lost") {
             dab::stamp(frame, frame_ms, config_.tai_utc);
         }
         write(frame);
         ++frames_;
         return true;
+    }
+
+    // "not_required" without require_synced_clock; otherwise "synchronised", "holdover" or, past time_holdover_s,
+    // "lost": the frames then carry no time stamp, so that a network of transmitters does not follow a wrong one.
+    const char* time_reference() const {
+        if (!config_.require_synced_clock) {
+            return "not_required";
+        }
+        if (!clock_lost_ms_) {
+            return "synchronised";
+        }
+        const std::int64_t held = static_cast<std::int64_t>(config_.time_holdover_s) * 1000;
+        return next_frame_ms() - *clock_lost_ms_ < held ? "holdover" : "lost";
     }
 
     std::uint64_t frames() const { return frames_; }
@@ -485,7 +513,7 @@ public:
     std::string status(std::int64_t unix_ms) const {
         std::ostringstream out;
         const auto synced = dab::clock_synchronised();
-        std::size_t alarms = 0;
+        std::size_t alarms = std::string_view(time_reference()) == "lost" ? 1U : 0U;
         std::ostringstream list;
         bool first = true;
         for (const auto& in : inputs_) {
@@ -523,7 +551,7 @@ public:
         }
         const std::size_t errors = eti_.errors() + edi_.errors() + iq_.errors() + send_errors_;
         out << "{\"service\":\"synwave-muxd\",\"frames\":" << frames_ << ",\"alarms\":" << alarms
-            << ",\"clock_synchronised\":" << (synced ? (*synced ? "true" : "false") : "null") << ",\"resyncs\":" << resyncs_
+            << ",\"clock_synchronised\":" << (synced ? (*synced ? "true" : "false") : "null") << ",\"time_reference\":\"" << time_reference() << "\",\"resyncs\":" << resyncs_
             << ",\"output_errors\":" << errors << ",\"tcp_clients\":" << fanout_.clients()
             << ",\"tcp_clients_dropped\":" << fanout_.dropped() << ",\"control_errors\":" << control_errors_ << ",\"inputs\":["
             << list.str() << "]}\n";
@@ -745,6 +773,8 @@ private:
     udp::Sender sender_second_;
     std::unique_ptr<edi::Packetizer> packetizer_;
     std::unique_ptr<edi::Packetizer> stream_packetizer_;
+    std::function<std::optional<bool>()> clock_probe_ = dab::clock_synchronised;
+    std::optional<std::int64_t> clock_lost_ms_;
     std::int64_t start_ms_ = 0;
     std::uint64_t frames_ = 0;
     std::size_t resyncs_ = 0;

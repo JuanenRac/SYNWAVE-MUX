@@ -58,6 +58,24 @@ An announcement is switched on with `control_file`: one line for each, `cluster 
 
 With `time_stamps = on` each frame carries the time (TIST in ETI, the time stamp of the DETI item in EDI). `tai_utc` is the difference between TAI and UTC in seconds, set by hand, so nothing needs the Internet. On Linux the service warns when the system clock is not synchronised, and `require_synced_clock = on` refuses to start then. A jump of the clock of more than a second moves the multiplex instead of sending a burst (`resyncs` in the state).
 
+With `require_synced_clock = on` the clock is also asked about once a second while running. If it loses its source, time stamps go on for `time_holdover_s` seconds (default 0) and are then left out until it is synchronised again; `time_reference` in the state says `synchronised`, `holdover` or `lost`. With `require_synced_clock = off` it says `not_required`.
+
+## Single frequency network (simulation)
+
+`include/synwave/sfn.hpp` models the receiving end on a host: a site takes stamped frames, waits, and says at which instant each one would be emitted. Nothing is emitted, `synwave-muxd` does not use it and no radio equipment has been tried with it. The stamp of the multiplex is the time of the frame plus `tist_offset_ms`, which has to cover the slowest network path and the processing of the site; the site then adds its own static delay.
+
+| Item | Where it comes from |
+|---|---|
+| Time stamp in ETI(NI) (TIST) | ETSI ETS 300 799 |
+| Time stamp in EDI (UTCO, seconds, TSTA in units of 1/16.384 MHz) | ETSI TS 102 693 |
+| Logical frame of 24 ms, guard interval of mode I (504 samples at 2.048 MHz) | ETSI EN 300 401 |
+| `within_guard_interval`: delays and path lengths of two sites against the guard interval | geometry; no terrain or signal levels |
+| Late, too early, missing and duplicate frames, and the limits of the waiting room | method of this project, simulated |
+| Clock of a site: drift, holdover, limit of the time error, time to lock again | method of this project, simulated; the figures are settings, none is a default |
+| Muting: a site starts muted, a missing frame mutes its slot, an untrusted clock disarms it and only a new order arms it | method of this project, simulated |
+
+The host tests (`tests/test_sfn.cpp`) feed two sites over paths with different delays and jitter from a fixed seed. They say nothing about the accuracy of a real clock, network or transmitter.
+
 ## Checking the output with other programs
 
 Set `eti_file`, `edi_file` or `iq_file` (or `edi_tcp_listen`), let the service run and stop it. These programs are not part of SYNWAVE and are not included; the lines below follow their usual options, so compare them with the version you have. None of these checks has been done yet.
