@@ -216,6 +216,59 @@ int test_network(const std::filesystem::path& dir) {
     return 0;
 }
 
+// The same source over two UDP paths, each losing other packets, and the same output to two addresses.
+int test_two_paths(const std::filesystem::path& dir) {
+    save(dir / "mux.conf", kMultiplex);
+    udp::Receiver first;
+    udp::Receiver second;
+    CHECK(first.open() && second.open());
+    service::ServiceConfig c;
+    const std::string settings = "multiplex_file = mux.conf\ninput.5 = udp:127.0.0.1:39484\ninput2.5 = udp:127.0.0.1:39485\n"
+                                 "udp_enabled = true\nudp_port = " + std::to_string(first.port()) +
+                                 "\nudp2_port = " + std::to_string(second.port()) + "\n";
+    CHECK(service::parse_service_config(settings, c).empty());
+    CHECK(c.inputs.at(5).second && c.redundancy_window == 8 && c.output.udp2_port == second.port());
+    service::ServiceConfig rejected;
+    CHECK(!service::parse_service_config("multiplex_file = m\ninput2.5 = udp:127.0.0.1:1\n", rejected).empty());
+    CHECK(!service::parse_service_config("multiplex_file = m\ninput.5 = silence\ninput2.5 = udp:127.0.0.1:1\n", rejected).empty());
+    service::Service s;
+    CHECK(s.open(c, dir.string(), 1700000000000).empty());
+
+    edi::OutputConfig to;
+    to.udp_enabled = true;
+    to.udp_port = 39484;
+    udp::Sender path_a;
+    CHECK(path_a.open(to).empty());
+    to.udp_port = 39485;
+    udp::Sender path_b;
+    CHECK(path_b.open(to).empty());
+    for (std::uint16_t i = 0; i < 12; ++i) {
+        const Bytes packet = source_packet(i, 144, static_cast<std::uint8_t>(i + 1));
+        if (i == 0 || i % 3 != 0) {
+            CHECK(path_a.send(packet));
+        }
+        if (i == 0 || i % 3 != 1) {
+            CHECK(path_b.send(packet));
+        }
+    }
+    const service::Input& input = *s.inputs()[1];
+    for (int i = 0; i < 50 && input.packets < 12; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        s.poll(1700000000000);
+    }
+    CHECK(input.packets == 12 && input.rejected == 0);
+    CHECK(input.receiver->stats().lost == 0 && input.receiver->path(0).packets.lost > 0 && input.receiver->path(1).packets.lost > 0);
+    CHECK(s.status(1700000000000).find("\"seq_lost\":0") != std::string::npos);
+    CHECK(s.status(1700000000000).find("\"paths\":[{") != std::string::npos);
+
+    CHECK(s.tick(1700000000000));
+    Bytes one;
+    Bytes two;
+    CHECK(first.receive(one) && second.receive(two));
+    CHECK(one == two && edi::read_frame(edi::EdiConfig(), one).ok());
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -227,6 +280,7 @@ int main() {
     result = result != 0 ? result : test_rolling(dir);
     result = result != 0 ? result : test_splitter();
     result = result != 0 ? result : test_network(dir);
+    result = result != 0 ? result : test_two_paths(dir);
     std::filesystem::remove_all(dir);
     return result;
 }

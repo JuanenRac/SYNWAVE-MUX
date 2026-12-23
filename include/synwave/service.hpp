@@ -26,6 +26,7 @@
 #include "synwave/multiplex_config.hpp"
 #include "synwave/ofdm.hpp"
 #include "synwave/pft.hpp"
+#include "synwave/redundancy.hpp"
 #include "synwave/stream.hpp"
 
 namespace synwave::mux::service {
@@ -49,6 +50,7 @@ struct InputSpec {
     InputKind kind = InputKind::Silence;
     std::string path;
     Endpoint endpoint;
+    std::optional<Endpoint> second;  // a second UDP path of the same source
 };
 
 struct ServiceConfig {
@@ -74,6 +76,7 @@ struct ServiceConfig {
     std::uint32_t prebuffer_frames = 5;
     std::uint32_t buffer_frames = 100;
     std::uint32_t stale_ms = 500;
+    std::uint32_t redundancy_window = 8;  // packets held for a missing one, with two paths
 };
 
 namespace detail {
@@ -97,6 +100,7 @@ inline bool endpoint(std::string_view text, Endpoint& out) {
 inline std::string parse_service_config(std::string_view text, ServiceConfig& config) {
     ServiceConfig c;
     std::string output_lines;  // the keys of the EDI output are read by its own parser
+    std::map<unsigned, Endpoint> second_paths;
     std::istringstream lines{std::string(text)};
     std::string raw;
     std::size_t number = 0;
@@ -119,7 +123,7 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
             ok = synwave::mux::detail::to_unsigned(value, 10, whole) && whole >= lowest && whole <= highest;
             out = static_cast<std::uint32_t>(whole);
         };
-        if (key.rfind("udp_", 0) == 0 || key.rfind("pft_", 0) == 0) {
+        if (key.rfind("udp_", 0) == 0 || key.rfind("udp2_", 0) == 0 || key.rfind("pft_", 0) == 0) {
             output_lines += std::string(line) + "\n";
         } else if (key == "multiplex_file") {
             c.multiplex_file = value;
@@ -142,6 +146,16 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
             if (ok) {
                 c.inputs[static_cast<unsigned>(whole)] = spec;
             }
+        } else if (key.rfind("input2.", 0) == 0) {
+            Endpoint e;
+            ok = synwave::mux::detail::to_unsigned(std::string_view(key).substr(7), 10, whole) && whole <= 63 &&
+                 second_paths.count(static_cast<unsigned>(whole)) == 0 && value.rfind("udp:", 0) == 0 &&
+                 detail::endpoint(std::string_view(value).substr(4), e);
+            if (ok) {
+                second_paths[static_cast<unsigned>(whole)] = e;
+            }
+        } else if (key == "redundancy_window") {
+            count(c.redundancy_window, 0, 64);
         } else if (key == "eti_file") {
             c.eti_file = value;
         } else if (key == "edi_file") {
@@ -194,6 +208,13 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
         if (!ok) {
             return where + "bad value for " + key;
         }
+    }
+    for (const auto& entry : second_paths) {
+        const auto first = c.inputs.find(entry.first);
+        if (first == c.inputs.end() || first->second.kind != InputKind::Udp) {
+            return "input2." + std::to_string(entry.first) + " needs a udp input." + std::to_string(entry.first);
+        }
+        first->second.second = entry.second;
     }
     const std::string problem = edi::parse_output_config(output_lines, c.output);
     if (!problem.empty()) {
@@ -290,8 +311,9 @@ struct Input {
     std::deque<std::uint8_t> buffer;
     std::unique_ptr<net::TcpSource> tcp;
     std::unique_ptr<net::UdpSource> udp;
+    std::unique_ptr<net::UdpSource> udp_second;
     net::AfSplitter splitter;
-    pft::Reassembler reassembler;
+    std::unique_ptr<link::Receiver> receiver;  // network inputs only
     Bytes file;
     std::size_t at = 0;  // in the file
     bool primed = false;
@@ -302,6 +324,7 @@ struct Input {
     std::size_t overflows = 0;  // bytes dropped because the source is faster than the multiplex
     std::size_t silent_frames = 0;  // frames in a row made of zeros
     std::size_t connections = 0;
+    std::size_t fragments_seen = 0;  // bad PFT fragments already counted
 };
 
 class Service {
@@ -364,6 +387,18 @@ public:
                 if (!input->udp->open(in.endpoint.address, in.endpoint.port)) {
                     return "cannot listen on UDP port " + std::to_string(in.endpoint.port);
                 }
+                if (in.second) {
+                    input->udp_second = std::make_unique<net::UdpSource>();
+                    if (!input->udp_second->open(in.second->address, in.second->port)) {
+                        return "cannot listen on UDP port " + std::to_string(in.second->port);
+                    }
+                }
+            }
+            if (input->tcp || input->udp) {
+                link::ReceiverConfig receiving;
+                receiving.two_paths = input->udp_second != nullptr;
+                receiving.window = config.redundancy_window;
+                input->receiver = std::make_unique<link::Receiver>(receiving);
             }
             inputs_.push_back(std::move(input));
         }
@@ -381,6 +416,14 @@ public:
         problem = sender_.open(config.output);
         if (!problem.empty()) {
             return problem;
+        }
+        edi::OutputConfig second = config.output;
+        second.udp_enabled = config.output.udp_enabled && config.output.udp2_port != 0;
+        second.udp_address = config.output.udp2_address;
+        second.udp_port = config.output.udp2_port;
+        problem = sender_second_.open(second);
+        if (!problem.empty()) {
+            return "second path: " + problem;
         }
         packetizer_ = std::make_unique<edi::Packetizer>(config.output);
         edi::OutputConfig plain;  // files and TCP carry AF packets without PFT
@@ -462,7 +505,20 @@ public:
             list << (first ? "" : ",") << "{\"subchannel\":" << in->id << ",\"state\":\"" << state
                  << "\",\"buffered_frames\":" << in->buffer.size() / in->frame << ",\"packets\":" << in->packets
                  << ",\"rejected\":" << in->rejected << ",\"underruns\":" << in->underruns
-                 << ",\"overflow_bytes\":" << in->overflows << ",\"connections\":" << in->connections << "}";
+                 << ",\"overflow_bytes\":" << in->overflows << ",\"connections\":" << in->connections;
+            if (in->receiver) {
+                const link::SequenceStats& s = in->receiver->stats();
+                list << ",\"seq_lost\":" << s.lost << ",\"seq_duplicated\":" << s.duplicated
+                     << ",\"seq_reordered\":" << s.reordered << ",\"seq_restarts\":" << s.restarts << ",\"paths\":[";
+                for (std::size_t p = 0; p < (in->receiver->two_paths() ? 2U : 1U); ++p) {
+                    const link::PathStats& path_stats = in->receiver->path(p);
+                    list << (p == 0 ? "" : ",") << "{\"datagrams\":" << path_stats.datagrams
+                         << ",\"damaged\":" << path_stats.damaged << ",\"packets\":" << path_stats.packets.received
+                         << ",\"lost\":" << path_stats.packets.lost << "}";
+                }
+                list << "]";
+            }
+            list << "}";
             first = false;
         }
         const std::size_t errors = eti_.errors() + edi_.errors() + iq_.errors() + send_errors_;
@@ -545,23 +601,41 @@ private:
             }
             std::vector<Bytes> packets;
             input.splitter.push(data, packets);
+            std::vector<Bytes> delivered;
             for (const Bytes& packet : packets) {
+                input.receiver->feed(0, packet, delivered);
+            }
+            for (const Bytes& packet : delivered) {
                 take(input, packet, unix_ms);
             }
         } else if (input.udp) {
-            Bytes datagram;
-            for (unsigned i = 0; i < 256 && input.udp->receive(datagram); ++i) {
-                if (datagram.size() >= 2 && datagram[0] == 'P' && datagram[1] == 'F') {
-                    const pft::Result result = input.reassembler.feed(datagram);
-                    if (result.status == pft::Status::Complete) {
-                        take(input, result.packet, unix_ms);
-                    } else if (result.status != pft::Status::Pending && result.status != pft::Status::Duplicate) {
-                        ++input.rejected;
-                    }
-                } else {
-                    take(input, datagram, unix_ms);
-                }
+            receive_udp(input, unix_ms);
+        }
+    }
+
+    // One or two UDP paths, taken in turns so that neither runs far ahead of the other.
+    void receive_udp(Input& input, std::int64_t unix_ms) {
+        Bytes datagram;
+        std::vector<Bytes> delivered;
+        bool more = true;
+        for (unsigned i = 0; i < 256 && more; ++i) {
+            more = false;
+            if (input.udp->receive(datagram)) {
+                input.receiver->feed(0, datagram, delivered);
+                more = true;
             }
+            if (input.udp_second && input.udp_second->receive(datagram)) {
+                input.receiver->feed(1, datagram, delivered);
+                more = true;
+            }
+        }
+        for (const Bytes& packet : delivered) {
+            take(input, packet, unix_ms);
+        }
+        // With one path, a bad fragment or a packet that could not be rebuilt counts as rejected.
+        if (!input.receiver->two_paths()) {
+            input.rejected += input.receiver->path(0).bad_fragments - input.fragments_seen;
+            input.fragments_seen = input.receiver->path(0).bad_fragments;
         }
     }
 
@@ -625,6 +699,9 @@ private:
                 if (!sender_.send(datagram)) {
                     ++send_errors_;
                 }
+                if (sender_second_.is_open() && !sender_second_.send(datagram)) {
+                    ++send_errors_;
+                }
             }
         }
         if (!config_.iq_file.empty()) {
@@ -665,6 +742,7 @@ private:
     RollingFile iq_;
     net::TcpFanout fanout_;
     udp::Sender sender_;
+    udp::Sender sender_second_;
     std::unique_ptr<edi::Packetizer> packetizer_;
     std::unique_ptr<edi::Packetizer> stream_packetizer_;
     std::int64_t start_ms_ = 0;

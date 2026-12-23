@@ -26,6 +26,8 @@ struct OutputConfig {
     bool udp_enabled = false;
     std::string udp_address = "127.0.0.1";  // IPv4, numbers only
     std::uint32_t udp_port = 0;             // must be set when sending is on
+    std::string udp2_address = "127.0.0.1";  // a second path for the same datagrams
+    std::uint32_t udp2_port = 0;            // 0: no second path
     bool pft_enabled = false;
     pft::Options pft;                       // used when pft_enabled is on
 };
@@ -36,6 +38,9 @@ inline std::string validate(const OutputConfig& c) {
     }
     if (c.udp_enabled && c.udp_address.empty()) {
         return "udp_address must be set when udp_enabled is on";
+    }
+    if (c.udp2_port > 65535 || (c.udp2_port != 0 && c.udp2_address.empty())) {
+        return "udp2_port must be between 0 and 65535 and udp2_address set when it is not 0";
     }
     return c.pft_enabled ? pft::validate(c.pft) : std::string();
 }
@@ -76,6 +81,10 @@ inline std::string parse_output_config(std::string_view text, OutputConfig& conf
             c.udp_address = std::string(value);
         } else if (key == "udp_port") {
             c.udp_port = static_cast<std::uint32_t>(number(65535));
+        } else if (key == "udp2_address") {
+            c.udp2_address = std::string(value);
+        } else if (key == "udp2_port") {
+            c.udp2_port = static_cast<std::uint32_t>(number(65535));
         } else if (key == "pft_enabled") {
             ok = synwave::mux::detail::to_bool(value, c.pft_enabled);
         } else if (key == "pft_fec") {
