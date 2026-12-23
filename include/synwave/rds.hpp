@@ -90,7 +90,7 @@ public:
         build();
         for (std::size_t i = 0; i < other_count(); ++i) {
             if (config_.rds_eon[i].ta && config_.rds_eon[i].tp) {
-                queue_switching(i);
+                queue_switching(config_.rds_eon[i].pi);
             }
         }
     }
@@ -112,7 +112,13 @@ public:
         if (config.rds_ps != before.rds_ps) {
             name_count_ = 0;
         }
-        switching_.clear();
+        // What is still to be said about an announcement that goes on is kept.
+        switching_.erase(std::remove_if(switching_.begin(), switching_.end(),
+                                        [this](std::uint16_t pi) {
+                                            const OtherStation* other = find_other(pi);
+                                            return other == nullptr || !other->ta;
+                                        }),
+                         switching_.end());
         build();
         for (std::size_t i = 0; i < other_count(); ++i) {
             const OtherStation& now = config_.rds_eon[i];
@@ -121,7 +127,7 @@ public:
                 was_on = was_on || (old.pi == now.pi && old.ta);
             }
             if (now.ta && now.tp && !was_on) {
-                queue_switching(i);
+                queue_switching(now.pi);
             }
         }
         return std::string();
@@ -154,9 +160,11 @@ public:
             return clock_time(minute);
         }
         if (!switching_.empty()) {
-            const std::size_t station = switching_.front();
+            const OtherStation* other = find_other(switching_.front());
             switching_.erase(switching_.begin());
-            return switching(station);
+            if (other != nullptr) {
+                return switching(*other);
+            }
         }
         GroupSlot slot = sequence_[position_];
         position_ = (position_ + 1) % sequence_.size();
@@ -280,14 +288,22 @@ private:
         add(13, static_cast<std::uint16_t>((pty << 11) | (other.ta ? 1U : 0U)));
     }
 
-    void queue_switching(std::size_t station) {
+    const OtherStation* find_other(std::uint16_t pi) const {
+        for (std::size_t i = 0; i < other_count(); ++i) {
+            if (config_.rds_eon[i].pi == pi) {
+                return &config_.rds_eon[i];
+            }
+        }
+        return nullptr;
+    }
+
+    void queue_switching(std::uint16_t pi) {
         for (int n = 0; n < kSwitchingRepeats; ++n) {
-            switching_.push_back(station);
+            switching_.push_back(pi);
         }
     }
 
-    Group switching(std::size_t station) const {
-        const OtherStation& other = config_.rds_eon[station];
+    Group switching(const OtherStation& other) const {
         const unsigned b = common_b(14) | kVersionB | (other.tp ? 0x10U : 0U) | (other.ta ? 0x08U : 0U);
         return {config_.rds_pi, static_cast<std::uint16_t>(b), config_.rds_pi, other.pi};
     }
@@ -300,7 +316,7 @@ private:
     std::vector<std::uint16_t> frequencies_;
     std::vector<Group> other_groups_;
     std::vector<GroupSlot> sequence_;
-    std::vector<std::size_t> switching_;
+    std::vector<std::uint16_t> switching_;
     std::size_t position_ = 0;
     std::uint64_t name_count_ = 0;
     std::uint64_t text_count_ = 0;

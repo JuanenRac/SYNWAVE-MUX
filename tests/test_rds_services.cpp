@@ -235,7 +235,7 @@ int main() {
         // 1999-12-31 23:59:30 UTC: the change of minute, of day and of year comes 30 s later.
         const double start = 946684800.0 - 30.0;
         scheduler.set_clock(start);
-        for (int n = 0; n < 1600; ++n) {  // a little over 140 s
+        for (int n = 0; n < 1800; ++n) {  // a little over 157 s
             r.read(scheduler.next());
         }
         CHECK(r.clocks.size() == 3);
@@ -294,7 +294,9 @@ int main() {
         // An announcement starts on the other station: the 14B groups go first, their block C with the offset word C'.
         c.rds_eon[0].ta = true;
         CHECK(air.stream.update(c).empty());
-        air.send(8);
+        air.send(2);
+        CHECK(air.stream.update(c).empty());  // new content in the middle of the groups does not drop the rest
+        air.send(6);
         CHECK(air.decoder.bad_blocks() == 0);
         CHECK(r.others[0x2C02].switches == rds::kSwitchingRepeats && r.others[0x2C02].ta && r.consistent);
         CHECK(r.types[14 * 2 + 1] == rds::kSwitchingRepeats);
