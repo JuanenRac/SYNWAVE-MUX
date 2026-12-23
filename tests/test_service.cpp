@@ -271,6 +271,47 @@ int test_two_paths(const std::filesystem::path& dir) {
 
 }  // namespace
 
+int test_clock_loss(const std::filesystem::path& dir) {
+    save(dir / "mux.conf", kMultiplex);
+    service::ServiceConfig c;
+    CHECK(service::parse_service_config("multiplex_file = mux.conf\neti_file = clock.eti\nstart_time = 1700000000\n"
+                                        "require_synced_clock = on\ntime_holdover_s = 2\n",
+                                        c)
+              .empty());
+    bool synced = false;
+    service::Service s;
+    s.set_clock_probe([&synced] { return std::optional<bool>(synced); });
+    CHECK(!s.open(c, dir.string(), 0).empty());  // refused to start without a synchronised clock
+    synced = true;
+    CHECK(s.open(c, dir.string(), 0).empty());
+    const auto run = [&s](int frames) {
+        for (int i = 0; i < frames; ++i) {
+            s.tick(s.next_frame_ms());
+        }
+    };
+    run(42);
+    CHECK(std::string(s.time_reference()) == "synchronised");
+    synced = false;
+    run(42);
+    CHECK(std::string(s.time_reference()) == "holdover");
+    run(84);  // past the two seconds
+    CHECK(std::string(s.time_reference()) == "lost");
+    CHECK(s.status(0).find("\"time_reference\":\"lost\"") != std::string::npos);
+    const Bytes eti = load(dir / "clock.eti");
+    CHECK(eti.size() == 168 * dab::kEtiBytes);
+    const auto frame_at = [&eti](std::size_t index, dab::LogicalFrame& frame) {
+        const auto from = eti.begin() + static_cast<std::ptrdiff_t>(index * dab::kEtiBytes);
+        return dab::read_eti_ni(Bytes(from, from + dab::kEtiBytes), frame);
+    };
+    dab::LogicalFrame frame;
+    CHECK(frame_at(100, frame) && frame.has_time);
+    CHECK(frame_at(167, frame) && !frame.has_time);
+    synced = true;
+    run(42);
+    CHECK(std::string(s.time_reference()) == "synchronised");
+    return 0;
+}
+
 int main() {
     const std::filesystem::path dir = std::filesystem::temp_directory_path() / "synwave_mux_service_test";
     std::filesystem::remove_all(dir);
@@ -281,6 +322,7 @@ int main() {
     result = result != 0 ? result : test_splitter();
     result = result != 0 ? result : test_network(dir);
     result = result != 0 ? result : test_two_paths(dir);
+    result = result != 0 ? result : test_clock_loss(dir);
     std::filesystem::remove_all(dir);
     return result;
 }
