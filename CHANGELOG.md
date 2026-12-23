@@ -6,6 +6,11 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- Multiplex service `synwave-muxd` (`tools/synwave_muxd.cpp`, `include/synwave/service.hpp`, guide in `docs/RUNNING.md`): settings file, one frame every 24 ms, inputs by sub-channel (silence, looped file, EDI over TCP, EDI over UDP with PFT), outputs to ETI, EDI and I/Q files with a size limit, EDI over TCP and UDP (off by default), a state file, clean stop and systemd notification. Simulation only; nothing is transmitted and no receiver has read its output.
+- EDI over TCP (`include/synwave/stream.hpp`): a listener for a source, a server that hands the output to its clients and drops a slow one, and the splitting of a stream into AF packets.
+- Time stamps: TIST in ETI(NI), the time stamp of the DETI item in EDI, with a TAI-UTC difference set by hand, and an optional check that the system clock is synchronised.
+- Optional service information in the FIC: FIG 0/5, 0/7, 0/8, 0/9, 0/10, 0/13 (slideshow), 0/17, 0/18 and 0/19, set in the multiplex configuration and, for announcements, in a control file read while running.
+- Host tests for the new signalling, the time stamps and the service (loopback and temporary files only).
 - Channel coding of DAB transmission mode I as a reference model on a host (`include/synwave/channel_coding.hpp`, ETSI EN 300 401): energy dispersal, the punctured convolutional code with equal error protection (set A, every bit rate and level) and the coding of the FIC, and time interleaving. Host tests in `tests/test_channel_coding.cpp`.
 - OFDM modulator model of mode I (`include/synwave/ofdm.hpp`, ETSI EN 300 401): the common interleaved frame with its padding, the FIC and MSC symbols, the phase reference symbol, QPSK, frequency interleaving, differential modulation and the guard interval, as complex samples in memory at 2.048 MS/s. The host test reads the frames back without noise (`tests/test_ofdm.cpp`). Nothing is emitted, and it has not been compared with a receiver or with other equipment.
 - Configuration text of a DAB multiplex (`include/synwave/multiplex_config.hpp`, example in `docs/examples/multiplex.conf`): ensemble, sub-channels and services, with errors that name the line. Host tests in `tests/test_multiplex_config.cpp`.

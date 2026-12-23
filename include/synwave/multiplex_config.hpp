@@ -17,8 +17,31 @@ namespace synwave::mux::dab {
 
 // The configuration of a DAB multiplex as a sectioned text: one [ensemble] section, one [subchannel N] section for each
 // sub-channel, in the order in which they are placed in the main service channel, and one [service XXXX] section (the SId
-// in hexadecimal) for each service. Lines are "key = value"; '#' starts a comment line. See docs/examples/multiplex.conf.
+// in hexadecimal) for each service. Optional keys add the country, date and time, language, programme type, announcements
+// and slideshow signalling. Lines are "key = value"; '#' starts a comment line. See docs/examples/multiplex.conf.
 //
+// The announcement types of FIG 0/18 by name, separated by commas, as their flags. False for an unknown name or an empty list.
+inline bool parse_announcement_types(std::string_view value, unsigned& flags) {
+    constexpr std::string_view names[11] = {"alarm",   "traffic", "transport", "warning", "news", "weather",
+                                            "event",   "special", "programme", "sport",   "finance"};
+    unsigned out = 0;
+    while (!value.empty()) {
+        const std::size_t comma = value.find(',');
+        const std::string_view name = mux::detail::trim(value.substr(0, comma));
+        unsigned bit = 0;
+        while (bit < 11 && names[bit] != name) {
+            ++bit;
+        }
+        if (bit == 11) {
+            return false;
+        }
+        out |= 1U << bit;
+        value = comma == std::string_view::npos ? std::string_view() : value.substr(comma + 1);
+    }
+    flags = out;
+    return out != 0;
+}
+
 // On success `ensemble` holds the result, the FIC can carry it and the returned string is empty; otherwise `ensemble` is left
 // unchanged and the string names the line (when the problem is in one) and the problem. A repeated key is refused.
 inline std::string parse_multiplex_config(std::string_view text, fic::Ensemble& ensemble) {
@@ -99,6 +122,40 @@ inline std::string parse_multiplex_config(std::string_view text, fic::Ensemble& 
             e.short_label = std::string(value);
         } else if (section == Section::Ensemble && key == "alarm") {
             ok = mux::detail::to_bool(value, e.alarm);
+        } else if (section == Section::Ensemble && key == "ecc") {
+            ok = mux::detail::to_unsigned(value, 16, whole) && whole >= 1 && whole <= 0xFF;
+            e.ecc = static_cast<unsigned>(whole);
+        } else if (section == Section::Ensemble && key == "lto_half_hours") {
+            const bool minus = !value.empty() && value.front() == '-';
+            ok = mux::detail::to_unsigned(minus ? value.substr(1) : value, 10, whole) && whole <= 24;
+            e.lto_half_hours = minus ? -static_cast<int>(whole) : static_cast<int>(whole);
+        } else if (section == Section::Ensemble && key == "international_table") {
+            ok = mux::detail::to_unsigned(value, 10, whole) && whole <= 255;
+            e.international_table = static_cast<unsigned>(whole);
+        } else if (section == Section::Ensemble && key == "date_time") {
+            ok = mux::detail::to_bool(value, e.date_time);
+        } else if (section == Section::Ensemble && key == "reconfiguration_count") {
+            ok = mux::detail::to_unsigned(value, 10, whole) && whole <= 1023;
+            e.reconfiguration_count = static_cast<int>(whole);
+        } else if (section == Section::Service && key == "language") {
+            ok = mux::detail::to_unsigned(value, 16, whole) && whole <= 0xFF;
+            e.services.back().language = static_cast<int>(whole);
+        } else if (section == Section::Service && key == "programme_type") {
+            ok = mux::detail::to_unsigned(value, 10, whole) && whole <= 31;
+            e.services.back().programme_type = static_cast<int>(whole);
+        } else if (section == Section::Service && key == "announcements") {
+            ok = parse_announcement_types(value, e.services.back().announcement_support);
+        } else if (section == Section::Service && key == "clusters") {
+            std::string_view rest = value;
+            while (ok && !rest.empty()) {
+                const std::size_t comma = rest.find(',');
+                ok = mux::detail::to_unsigned(mux::detail::trim(rest.substr(0, comma)), 10, whole) && whole >= 1 && whole <= 254 &&
+                     e.services.back().clusters.size() < 23;
+                e.services.back().clusters.push_back(static_cast<unsigned>(whole));
+                rest = comma == std::string_view::npos ? std::string_view() : rest.substr(comma + 1);
+            }
+        } else if (section == Section::Service && key == "slideshow") {
+            ok = mux::detail::to_bool(value, e.services.back().slideshow);
         } else if (section == Section::SubChannel && key == "bitrate_kbps") {
             ok = mux::detail::to_unsigned(value, 10, whole) && whole <= 1728;
             e.sub_channels.back().bitrate_kbps = static_cast<unsigned>(whole);

@@ -125,10 +125,18 @@ inline dab::Bytes write_af(const dab::LogicalFrame& frame, std::uint16_t sequenc
     dab::Bytes payload;
     detail_out::tag(payload, "*ptr", {'D', 'E', 'T', 'I', 0, 0, 0, 0});
     dab::Bytes deti;
-    dab::detail::put16(deti, 0x4000U | ((frame.count / 250U) << 8) | (frame.count % 250U));  // FIC present
+    // FIC present, and the time stamp (ATSTF) when the frame has a time
+    dab::detail::put16(deti, (frame.has_time ? 0x8000U : 0U) | 0x4000U | ((frame.count / 250U) << 8) | (frame.count % 250U));
     deti.push_back(static_cast<std::uint8_t>(frame.stat));
     deti.push_back(static_cast<std::uint8_t>((frame.mode_id << 6) | (frame.frame_phase << 3)));
     dab::detail::put16(deti, frame.mnsc);
+    if (frame.has_time) {
+        deti.push_back(static_cast<std::uint8_t>(frame.utco));
+        dab::detail::put16(deti, frame.seconds >> 16);
+        dab::detail::put16(deti, frame.seconds & 0xFFFFU);
+        deti.push_back(static_cast<std::uint8_t>(frame.tsta >> 16));
+        dab::detail::put16(deti, frame.tsta & 0xFFFFU);
+    }
     deti.insert(deti.end(), frame.fic.begin(), frame.fic.end());
     detail_out::tag(payload, "deti", deti);
     for (std::size_t i = 0; i < frame.streams.size(); ++i) {

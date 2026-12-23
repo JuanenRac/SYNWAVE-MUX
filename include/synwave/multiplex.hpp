@@ -46,7 +46,13 @@ struct LogicalFrame {
     unsigned mnsc = 0xFFFF;
     Bytes fic;                   // 96 bytes
     std::vector<Stream> streams;
+    bool has_time = false;      // the four fields below are sent
+    std::uint32_t tsta = 0;     // position in the second, in units of 1/16384000 s (24 bits)
+    std::uint32_t seconds = 0;  // seconds since 2000-01-01T00:00:00 UTC, leap seconds counted
+    unsigned utco = 0;          // TAI-UTC minus 32
 };
+
+constexpr std::uint32_t kTstaPerSecond = 16384000;
 
 struct MultiplexConfig {
     unsigned mnsc = 0xFFFF;
@@ -145,6 +151,10 @@ public:
 
     std::size_t underruns() const { return underruns_; }
 
+    // For FIG 0/10 and FIG 0/19.
+    void set_time(const fic::DateTime& time) { carousel_.set_time(time); }
+    void set_switching(const std::vector<fic::Switching>& active) { carousel_.set_switching(active); }
+
 private:
     struct Input {
         unsigned id = 0;
@@ -173,7 +183,8 @@ inline void put16(Bytes& out, unsigned value) {
 // True when a frame can be written: a FIC of 96 bytes, at most 64 streams of whole 64-bit words, every field in range.
 inline bool usable(const LogicalFrame& f) {
     if (f.mode_id != kModeOne || f.fic.size() != fic::kFibsPerCif * fic::kFibBytes || f.streams.size() > 64 ||
-        f.count >= fic::kCifCountModulus || f.frame_phase > 7 || f.stat > 0xFF || f.mnsc > 0xFFFF) {
+        f.count >= fic::kCifCountModulus || f.frame_phase > 7 || f.stat > 0xFF || f.mnsc > 0xFFFF ||
+        (f.has_time && (f.tsta >= kTstaPerSecond || f.utco > 0xFF))) {
         return false;
     }
     std::size_t bytes = 0;
@@ -187,7 +198,7 @@ inline bool usable(const LogicalFrame& f) {
     return 4 + 4 + 4 * f.streams.size() + 4 + f.fic.size() + bytes + 8 <= kEtiBytes;
 }
 
-// The ETI(NI) frame of a logical frame, without a time stamp. An empty result when the frame is not usable.
+// The ETI(NI) frame of a logical frame, with its time stamp (TIST) when the frame has a time, otherwise a null one. An empty result when the frame is not usable.
 inline Bytes write_eti_ni(const LogicalFrame& f) {
     if (!usable(f)) {
         return {};
@@ -219,7 +230,13 @@ inline Bytes write_eti_ni(const LogicalFrame& f) {
     }
     detail::put16(out, edi::crc16(out.data() + main_stream, out.size() - main_stream));
     detail::put16(out, 0xFFFF);  // reserved
-    out.insert(out.end(), 4, 0xFF);  // null time stamp
+    if (f.has_time) {  // TIST: TSTA in the upper 24 bits
+        out.push_back(static_cast<std::uint8_t>(f.tsta >> 16));
+        detail::put16(out, f.tsta & 0xFFFFU);
+        out.push_back(0xFF);
+    } else {
+        out.insert(out.end(), 4, 0xFF);  // null time stamp
+    }
     out.resize(kEtiBytes, kPadByte);
     return out;
 }
@@ -276,7 +293,13 @@ inline bool read_eti_ni(const Bytes& in, LogicalFrame& out) {
     if (edi::crc16(in.data() + main_stream, at - main_stream) != edi::detail_edi::be16(in.data() + at)) {
         return false;
     }
-    at += 8;  // EOF and time stamp
+    at += 4;  // EOF
+    const std::uint32_t tsta = (static_cast<std::uint32_t>(in[at]) << 16) | edi::detail_edi::be16(in.data() + at + 1);
+    if (tsta < kTstaPerSecond) {
+        f.has_time = true;  // ETI carries no seconds
+        f.tsta = tsta;
+    }
+    at += 4;
     if (!std::all_of(in.begin() + static_cast<std::ptrdiff_t>(at), in.end(), [](std::uint8_t b) { return b == kPadByte; })) {
         return false;
     }

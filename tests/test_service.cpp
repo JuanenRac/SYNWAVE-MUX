@@ -1,0 +1,232 @@
+// =============================================================================
+// SYNWAVE - tests/test_service.cpp
+// Copyright (C) 2026 JuanenRac (Electro Hobby 3D) <electrohobby3d@gmail.com>
+// GPL-3.0-or-later - see LICENSE
+// =============================================================================
+// The service on a simulated clock: files in a temporary directory and the loopback address only.
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "synwave/service.hpp"
+
+#include "check.hpp"
+
+using namespace synwave::mux;
+using service::Bytes;
+
+namespace {
+
+const char* kMultiplex =
+    "[ensemble]\nid = 4FFF\nlabel = Lab\ndate_time = on\n[subchannel 1]\nbitrate_kbps = 64\n[subchannel 5]\nbitrate_kbps = 48\n"
+    "[service 4001]\nlabel = One\ncomponent = 1 dab+\n[service 4002]\nlabel = Two\ncomponent = 5 dab+\n";
+
+void save(const std::filesystem::path& file, const std::string& text) {
+    std::ofstream out(file, std::ios::binary);
+    out << text;
+}
+
+Bytes load(const std::filesystem::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return Bytes(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// One logical frame of a source as an AF packet: what an encoder sends.
+Bytes source_packet(std::uint16_t sequence, std::size_t bytes, std::uint8_t value) {
+    dab::LogicalFrame frame;
+    frame.fic.assign(96, 0);
+    frame.streams.push_back({1, 0, 0x22, Bytes(bytes, value)});
+    return edi::write_af(frame, sequence);
+}
+
+int test_settings() {
+    service::ServiceConfig c;
+    CHECK(service::parse_service_config("multiplex_file = m\ninput.1 = tcp:127.0.0.1:0\npace = fast\n", c).empty());
+    CHECK(c.inputs.at(1).kind == service::InputKind::Tcp && !c.realtime && !c.output.udp_enabled);
+    for (const char* bad : {"", "multiplex_file = m\ninput.64 = silence", "multiplex_file = m\ninput.1 = tcp:host:1",
+                            "multiplex_file = m\nx = 1", "multiplex_file = m\ntai_utc = 31", "multiplex_file = m\nudp_enabled = on",
+                            "multiplex_file = m\nprebuffer_frames = 20\nbuffer_frames = 10"}) {
+        CHECK(!service::parse_service_config(bad, c).empty());
+    }
+    std::vector<fic::Switching> active;
+    CHECK(service::parse_control("# none\n1 traffic,news 5\n", active));
+    CHECK(active.size() == 1 && active[0].flags == 0x12 && active[0].subchannel_id == 5);
+    CHECK(!service::parse_control("1 traffic", active));
+    CHECK(active.size() == 1);
+    return 0;
+}
+
+int test_files(const std::filesystem::path& dir) {
+    save(dir / "mux.conf", kMultiplex);
+    std::string source;
+    for (int i = 0; i < 192 * 10; ++i) {
+        source.push_back(static_cast<char>(i % 251));
+    }
+    save(dir / "one.bin", source);
+    service::ServiceConfig c;
+    CHECK(service::parse_service_config("multiplex_file = mux.conf\ninput.1 = file:one.bin\neti_file = out.eti\n"
+                                        "edi_file = out.edi\niq_file = out.iq\niq_format = cu8\nstatus_file = status.json\n"
+                                        "start_time = 1700000000\n",
+                                        c)
+              .empty());
+    service::Service s;
+    CHECK(!s.tick(0));
+    CHECK(s.open(c, dir.string(), 0).empty());
+    for (int i = 0; i < 24; ++i) {
+        CHECK(s.tick(s.next_frame_ms()));
+    }
+    CHECK(s.write_status(s.next_frame_ms()));
+    const Bytes eti = load(dir / "out.eti");
+    CHECK(eti.size() == 24 * dab::kEtiBytes);
+    for (int i = 0; i < 24; ++i) {
+        dab::LogicalFrame frame;
+        const auto from = eti.begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(i) * dab::kEtiBytes);
+        CHECK(dab::read_eti_ni(Bytes(from, from + dab::kEtiBytes), frame));
+        CHECK(frame.count == static_cast<unsigned>(i) && frame.has_time && frame.streams.size() == 2);
+        CHECK(frame.streams[0].data.size() == 192);
+        CHECK(frame.streams[0].data[0] == static_cast<std::uint8_t>((i % 10) * 192 % 251));
+        CHECK(std::all_of(frame.streams[1].data.begin(), frame.streams[1].data.end(), [](std::uint8_t b) { return b == 0; }));
+    }
+    net::AfSplitter splitter;
+    std::vector<Bytes> packets;
+    splitter.push(load(dir / "out.edi"), packets);
+    CHECK(packets.size() == 24 && splitter.skipped_bytes() == 0);
+    CHECK(edi::read_frame(edi::EdiConfig(), packets[23]).ok());
+    CHECK(load(dir / "out.iq").size() == 6 * dab::kFrameSamples * 2);  // one transmission frame for every four
+    const Bytes status = load(dir / "status.json");
+    const std::string text(status.begin(), status.end());
+    CHECK(text.find("\"frames\":24") != std::string::npos && text.find("\"state\":\"silence\"") != std::string::npos);
+
+    // A configuration that names a sub-channel that is not there, or a file that is not there.
+    c.inputs[9] = {};
+    CHECK(!service::Service().open(c, dir.string(), 0).empty());
+    c.inputs.erase(9);
+    c.inputs[1].path = "missing";
+    CHECK(!service::Service().open(c, dir.string(), 0).empty());
+    return 0;
+}
+
+int test_rolling(const std::filesystem::path& dir) {
+    service::RollingFile file;
+    const std::string name = (dir / "roll").string();
+    CHECK(file.open(name, 10));
+    const Bytes six(6, 1);
+    file.write(six.data(), six.size());
+    file.write(six.data(), six.size());
+    CHECK(load(dir / "roll").size() == 6 && load(dir / "roll.1").size() == 6 && file.errors() == 0);
+    return 0;
+}
+
+int test_splitter() {
+    const Bytes packet = source_packet(1, 24, 9);
+    Bytes stream = {'x', 'A', 'F', 0xFF, 0xFF};
+    stream.insert(stream.end(), packet.begin(), packet.end());
+    stream.insert(stream.end(), packet.begin(), packet.end());
+    net::AfSplitter splitter(4096);
+    std::vector<Bytes> packets;
+    for (const std::uint8_t byte : stream) {
+        splitter.push({byte}, packets);
+    }
+    CHECK(packets.size() == 2 && packets[1] == packet && splitter.skipped_bytes() == 5);
+    return 0;
+}
+
+// EDI in over TCP and over UDP with PFT, EDI out over TCP, all on the loopback address.
+int test_network(const std::filesystem::path& dir) {
+    save(dir / "mux.conf", kMultiplex);
+    service::ServiceConfig c;
+    CHECK(service::parse_service_config("multiplex_file = mux.conf\ninput.1 = tcp:127.0.0.1:39481\ninput.5 = udp:127.0.0.1:39482\n"
+                                        "edi_tcp_listen = 127.0.0.1:39483\nprebuffer_frames = 2\nbuffer_frames = 4\n",
+                                        c)
+              .empty());
+    service::Service s;
+    CHECK(s.open(c, dir.string(), 1700000000000).empty());
+
+    sockaddr_in to{};
+    CHECK(udp::detail::endpoint("127.0.0.1", 39481, to));
+    udp::detail::close_socket(udp::detail::open_socket());
+    const udp::Handle encoder = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    CHECK(connect(encoder, reinterpret_cast<const sockaddr*>(&to), sizeof(to)) == 0);
+    CHECK(udp::detail::endpoint("127.0.0.1", 39483, to));
+    const udp::Handle listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    CHECK(connect(listener, reinterpret_cast<const sockaddr*>(&to), sizeof(to)) == 0);
+
+    edi::OutputConfig out;
+    out.udp_enabled = true;
+    out.udp_port = 39482;
+    udp::Sender sender;
+    CHECK(sender.open(out).empty());
+    pft::Options options;
+    options.fec = true;
+    options.recoverable = 1;
+    options.mtu = 64;
+    for (std::uint16_t i = 0; i < 6; ++i) {
+        const Bytes one = source_packet(i, 192, static_cast<std::uint8_t>(10 + i));
+        CHECK(net::detail::transmit(encoder, one.data(), one.size()) == static_cast<long>(one.size()));
+        const std::vector<Bytes> parts = pft::fragment(options, source_packet(i, 144, 50), i);
+        CHECK(parts.size() > 2);
+        for (std::size_t p = 1; p < parts.size(); ++p) {  // the first fragment of each packet is lost
+            CHECK(sender.send(parts[p]));
+        }
+    }
+    for (int i = 0; i < 50 && (s.inputs()[0]->packets < 6 || s.inputs()[1]->packets < 6); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        s.poll(1700000000000);
+    }
+    CHECK(s.inputs()[0]->packets == 6 && s.inputs()[1]->packets == 6);
+    CHECK(s.inputs()[0]->overflows == 2 * 192);  // the buffer holds four frames, the newest ones
+    CHECK(s.tick(1700000000000));
+    CHECK(s.tick(1700000000024));
+    CHECK(s.status(1700000000030).find("\"state\":\"ok\"") != std::string::npos);
+    CHECK(s.status(1700000001000).find("\"state\":\"stale\"") != std::string::npos);
+    for (int i = 0; i < 6; ++i) {
+        CHECK(s.tick(1700000001000));
+    }
+    CHECK(s.inputs()[0]->underruns > 0);
+
+    CHECK(net::detail::non_blocking(listener));
+    Bytes received;
+    for (int i = 0; i < 50; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::uint8_t buffer[4096];
+        long got = 0;
+        while ((got = net::detail::receive(listener, buffer, sizeof(buffer))) > 0) {
+            received.insert(received.end(), buffer, buffer + got);
+        }
+    }
+    net::AfSplitter splitter;
+    std::vector<Bytes> packets;
+    splitter.push(received, packets);
+    CHECK(packets.size() == 8);
+    edi::EdiConfig reader;
+    const edi::ReadResult first = edi::read_frame(reader, packets[0]);
+    CHECK(first.ok() && first.frame.sub_channels.size() == 2);
+    CHECK(first.frame.sub_channels[0].data[0] == 12 && first.frame.sub_channels[1].data[0] == 50);
+
+    udp::detail::close_socket(encoder);
+    udp::detail::close_socket(listener);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(s.tick(1700000002000));  // the peers have gone; the service goes on
+    }
+    return 0;
+}
+
+}  // namespace
+
+int main() {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "synwave_mux_service_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    int result = test_settings();
+    result = result != 0 ? result : test_files(dir);
+    result = result != 0 ? result : test_rolling(dir);
+    result = result != 0 ? result : test_splitter();
+    result = result != 0 ? result : test_network(dir);
+    std::filesystem::remove_all(dir);
+    return result;
+}

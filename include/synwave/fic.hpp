@@ -21,7 +21,10 @@ namespace synwave::mux::fic {
 
 // The Fast Information Channel of a DAB ensemble in transmission mode I, after ETSI EN 300 401: FIBs of 30 data bytes and a
 // CRC (clause 5.2.1), FIG 0/0 ensemble information, FIG 0/1 sub-channel organisation, FIG 0/2 service organisation and the
-// labels FIG 1/0 and FIG 1/1. Only MSC stream audio with equal error protection, profile A, and 16-bit service identifiers.
+// labels FIG 1/0 and FIG 1/1. When the ensemble asks for them it also carries FIG 0/5 (language), 0/7 (configuration),
+// 0/8 (component identifier), 0/9 (country and local time offset), 0/10 (date and time), 0/13 (user applications),
+// 0/17 (programme type), 0/18 (announcement support) and 0/19 (announcement switching). Only MSC stream audio with equal
+// error protection, profile A, and 16-bit service identifiers.
 // It makes bytes on a host; no multiplex has been transmitted or received with them.
 
 constexpr std::size_t kFibBytes = 32;
@@ -56,6 +59,11 @@ struct Service {
     std::string label;
     std::string short_label;
     std::vector<Component> components;  // the first one is the primary
+    int language = -1;                  // FIG 0/5 code of ETSI TS 101 756 for the primary component; -1 not sent
+    int programme_type = -1;            // FIG 0/17 international code 0 to 31; -1 not sent
+    unsigned announcement_support = 0;  // FIG 0/18 flags; 0 not sent
+    std::vector<unsigned> clusters = {};  // announcement clusters 1 to 254
+    bool slideshow = false;             // FIG 0/13: MOT slideshow in the X-PAD of the primary component
 };
 
 struct Ensemble {
@@ -65,7 +73,30 @@ struct Ensemble {
     bool alarm = false;
     std::vector<SubChannel> sub_channels;  // placed one after the other from capacity unit 0, in this order
     std::vector<Service> services;
+    unsigned ecc = 0;                  // extended country code; 0 sends no FIG 0/9
+    int lto_half_hours = 0;            // local time offset from UTC in half hours, -24 to 24
+    unsigned international_table = 1;  // of the programme types, FIG 0/9
+    bool date_time = false;            // FIG 0/10, when the caller gives the time
+    int reconfiguration_count = -1;    // FIG 0/7, 0 to 1023; -1 not sent
 };
+
+// The time of a FIG 0/10, in UTC.
+struct DateTime {
+    unsigned mjd = 0;  // modified Julian date, 17 bits
+    unsigned hours = 0;
+    unsigned minutes = 0;
+    unsigned seconds = 0;
+    unsigned milliseconds = 0;
+};
+
+// An announcement that is on: cluster, type flags (as in FIG 0/18) and the sub-channel that carries it.
+struct Switching {
+    unsigned cluster = 0;
+    unsigned flags = 0;
+    unsigned subchannel_id = 0;
+};
+
+constexpr unsigned kUserAppSlideshow = 0x002;
 
 constexpr unsigned capacity_units(unsigned bitrate_kbps, unsigned level) {
     constexpr unsigned factor[4] = {12, 8, 6, 4};
@@ -168,7 +199,22 @@ inline std::string validate(const Ensemble& e) {
         }
     }
     std::set<unsigned> service_ids;
+    if (e.ecc > 0xFF || e.lto_half_hours < -24 || e.lto_half_hours > 24 || e.international_table > 0xFF ||
+        e.reconfiguration_count > 1023) {
+        return "country code, local time offset, table or configuration count out of range";
+    }
     for (const Service& service : e.services) {
+        if (service.language > 0xFF || service.programme_type > 31 || service.announcement_support > 0xFFFF) {
+            return "language, programme type or announcement flags out of range";
+        }
+        if (service.clusters.size() > 23 || (service.announcement_support != 0) != !service.clusters.empty()) {
+            return "announcements need their flags and 1 to 23 clusters";
+        }
+        for (const unsigned cluster : service.clusters) {
+            if (cluster < 1 || cluster > 254) {
+                return "announcement clusters are 1 to 254";
+            }
+        }
         if (service.sid == 0 || !service_ids.insert(service.sid).second) {
             return "service ids must be non-zero and unique";
         }
@@ -241,6 +287,71 @@ inline std::vector<Bytes> fig_0_2(const Ensemble& e) {
     return out;
 }
 
+inline Bytes fig_0_7(const Ensemble& e) {
+    const unsigned count = static_cast<unsigned>(e.reconfiguration_count < 0 ? 0 : e.reconfiguration_count);
+    return detail::fig(0, {0x07, static_cast<std::uint8_t>((e.services.size() << 2) | (count >> 8)),
+                           static_cast<std::uint8_t>(count & 0xFFU)});
+}
+
+inline Bytes fig_0_9(const Ensemble& e) {
+    const int offset = e.lto_half_hours;
+    const unsigned lto = static_cast<unsigned>(offset < 0 ? 0x20 - offset : offset);  // sense bit and half hours
+    return detail::fig(0, {0x09, static_cast<std::uint8_t>(lto), static_cast<std::uint8_t>(e.ecc),
+                           static_cast<std::uint8_t>(e.international_table)});
+}
+
+// FIG 0/10 in its long form (with seconds and milliseconds).
+inline Bytes fig_0_10(const DateTime& t) {
+    const std::uint32_t word = ((t.mjd & 0x1FFFFU) << 14) | (1U << 11) | (t.hours << 6) | t.minutes;
+    Bytes data = {0x0A};
+    detail::put16(data, word >> 16);
+    detail::put16(data, word & 0xFFFFU);
+    detail::put16(data, (t.seconds << 10) | t.milliseconds);
+    return detail::fig(0, data);
+}
+
+inline Bytes fig_0_19(const Switching& s) {
+    Bytes data = {0x13, static_cast<std::uint8_t>(s.cluster)};
+    detail::put16(data, s.flags);
+    data.push_back(static_cast<std::uint8_t>((s.flags != 0 ? 0x80U : 0U) | (s.subchannel_id & 0x3FU)));
+    return detail::fig(0, data);
+}
+
+// The service information that does not change: FIG 0/9 and, for each service, 0/5, 0/8, 0/13, 0/17 and 0/18.
+inline std::vector<Bytes> service_information(const Ensemble& e) {
+    std::vector<Bytes> out;
+    if (e.ecc != 0) {
+        out.push_back(fig_0_9(e));
+    }
+    for (const Service& s : e.services) {
+        const std::uint8_t high = static_cast<std::uint8_t>(s.sid >> 8);
+        const std::uint8_t low = static_cast<std::uint8_t>(s.sid & 0xFF);
+        const std::uint8_t primary = static_cast<std::uint8_t>(s.components.front().subchannel_id);
+        if (s.language >= 0) {
+            out.push_back(detail::fig(0, {0x05, primary, static_cast<std::uint8_t>(s.language)}));
+        }
+        if (s.slideshow) {
+            out.push_back(detail::fig(0, {0x08, high, low, 0x00, primary}));
+            // one user application: type, length 2, then X-PAD application type 12 with data groups, MOT (DSCTy 60)
+            out.push_back(detail::fig(0, {0x0D, high, low, 0x01, static_cast<std::uint8_t>(kUserAppSlideshow >> 3),
+                                          static_cast<std::uint8_t>(((kUserAppSlideshow & 7U) << 5) | 2U), 0x0C, 0x3C}));
+        }
+        if (s.programme_type >= 0) {
+            out.push_back(detail::fig(0, {0x11, high, low, 0x00, static_cast<std::uint8_t>(s.programme_type)}));
+        }
+        if (s.announcement_support != 0) {
+            Bytes data = {0x12, high, low};
+            detail::put16(data, s.announcement_support);
+            data.push_back(static_cast<std::uint8_t>(s.clusters.size()));
+            for (const unsigned cluster : s.clusters) {
+                data.push_back(static_cast<std::uint8_t>(cluster));
+            }
+            out.push_back(detail::fig(0, data));
+        }
+    }
+    return out;
+}
+
 // A FIB from whole FIGs: end marker and zero padding when there is room, then the inverted CRC. The FIGs must fit.
 inline Fib make_fib(const Bytes& figs) {
     Fib fib{};
@@ -301,15 +412,31 @@ public:
         for (const Service& s : ensemble.services) {
             labels.push_back(detail::label_fig(1, s.sid, s.label, s.short_label));
         }
+        for (Bytes& figure : service_information(ensemble)) {
+            labels.push_back(std::move(figure));
+        }
         std::array<Bytes, kFibsPerPeriod> fibs;
         if (!place(fig_0_0(ensemble, 0), mci, fibs)) {
             return "the multiplex configuration does not fit in 96 ms of FIC";
         }
-        std::size_t room = 0;
-        for (const Bytes& fib : fibs) {
-            room += (kFibDataBytes - fib.size()) / labels.front().size();
+        // Every label and piece of service information must go out within kLabelPeriods, with the FIGs of each period in place.
+        std::vector<Bytes> fixed;
+        if (ensemble.reconfiguration_count >= 0) {
+            fixed.push_back(fig_0_7(ensemble));
         }
-        if (room * kLabelPeriods < labels.size()) {
+        if (ensemble.date_time) {
+            fixed.push_back(fig_0_10(DateTime()));
+        }
+        std::size_t next = 0;
+        std::size_t total = 0;
+        if (!fill(fibs, fixed)) {
+            return "the multiplex configuration does not fit in 96 ms of FIC";
+        }
+        for (std::size_t period = 0; period < kLabelPeriods; ++period) {
+            std::array<Bytes, kFibsPerPeriod> trial = fibs;
+            total += rotate(trial, labels, next);
+        }
+        if (total < labels.size()) {
             return "the labels do not fit in the FIC at one repetition per second";
         }
         ensemble_ = ensemble;
@@ -317,6 +444,9 @@ public:
         labels_ = std::move(labels);
         next_label_ = 0;
         cif_count_ = 0;
+        periods_ = 0;
+        active_.clear();
+        ending_.clear();
         configured_ = true;
         return std::string();
     }
@@ -340,6 +470,32 @@ public:
 
     unsigned cif_count() const { return cif_count_; }
 
+    // The time of the frames that follow; used by FIG 0/10 when the ensemble asks for it.
+    void set_time(const DateTime& time) {
+        time_ = time;
+        has_time_ = true;
+    }
+
+    // The announcements that are on now. One that disappears is signalled as ended (flags 0) for two seconds.
+    void set_switching(const std::vector<Switching>& active) {
+        for (const Switching& old : active_) {
+            const auto same = [&old](const Switching& s) { return s.cluster == old.cluster; };
+            if (std::none_of(active.begin(), active.end(), same)) {
+                ending_.push_back({Switching{old.cluster, 0, old.subchannel_id}, 2 * kLabelPeriods});
+            }
+        }
+        ending_.erase(std::remove_if(ending_.begin(), ending_.end(),
+                                     [&active](const std::pair<Switching, std::size_t>& e) {
+                                         return std::any_of(active.begin(), active.end(),
+                                                            [&e](const Switching& s) { return s.cluster == e.first.cluster; });
+                                     }),
+                      ending_.end());
+        active_ = active;
+        if (active_.size() > 8) {
+            active_.resize(8);
+        }
+    }
+
 private:
     static bool place(const Bytes& first, const std::vector<Bytes>& mci, std::array<Bytes, kFibsPerPeriod>& fibs) {
         fibs = {};
@@ -357,16 +513,56 @@ private:
         return true;
     }
 
-    void build_period() {
-        place(fig_0_0(ensemble_, cif_count_), mci_, period_);
+    // Puts FIGs wherever there is room, first FIB first. False when one of them did not fit.
+    static bool fill(std::array<Bytes, kFibsPerPeriod>& fibs, const std::vector<Bytes>& figs) {
+        bool all = true;
+        for (const Bytes& figure : figs) {
+            const auto fib = std::find_if(fibs.begin(), fibs.end(),
+                                          [&figure](const Bytes& f) { return f.size() + figure.size() <= kFibDataBytes; });
+            if (fib == fibs.end()) {
+                all = false;
+            } else {
+                fib->insert(fib->end(), figure.begin(), figure.end());
+            }
+        }
+        return all;
+    }
+
+    // Fills the room left with the rotating FIGs, in turn, each one at most once. Returns how many went in.
+    static std::size_t rotate(std::array<Bytes, kFibsPerPeriod>& fibs, const std::vector<Bytes>& figs, std::size_t& next) {
         std::size_t sent = 0;
-        for (Bytes& fib : period_) {
-            while (sent < labels_.size() && fib.size() + labels_[next_label_].size() <= kFibDataBytes) {
-                fib.insert(fib.end(), labels_[next_label_].begin(), labels_[next_label_].end());
-                next_label_ = (next_label_ + 1) % labels_.size();
+        for (Bytes& fib : fibs) {
+            while (sent < figs.size() && fib.size() + figs[next].size() <= kFibDataBytes) {
+                fib.insert(fib.end(), figs[next].begin(), figs[next].end());
+                next = (next + 1) % figs.size();
                 ++sent;
             }
         }
+        return sent;
+    }
+
+    void build_period() {
+        place(fig_0_0(ensemble_, cif_count_), mci_, period_);
+        std::vector<Bytes> now;
+        if (ensemble_.reconfiguration_count >= 0) {
+            now.push_back(fig_0_7(ensemble_));
+        }
+        for (const Switching& s : active_) {
+            now.push_back(fig_0_19(s));
+        }
+        for (auto& ended : ending_) {
+            now.push_back(fig_0_19(ended.first));
+            --ended.second;
+        }
+        ending_.erase(std::remove_if(ending_.begin(), ending_.end(),
+                                     [](const std::pair<Switching, std::size_t>& e) { return e.second == 0; }),
+                      ending_.end());
+        if (ensemble_.date_time && has_time_ && periods_ % kLabelPeriods == 0) {
+            now.push_back(fig_0_10(time_));
+        }
+        fill(period_, now);
+        rotate(period_, labels_, next_label_);
+        ++periods_;
     }
 
     Ensemble ensemble_;
@@ -376,6 +572,11 @@ private:
     std::size_t next_label_ = 0;
     unsigned cif_count_ = 0;
     bool configured_ = false;
+    DateTime time_;
+    bool has_time_ = false;
+    std::size_t periods_ = 0;
+    std::vector<Switching> active_;
+    std::vector<std::pair<Switching, std::size_t>> ending_;  // and the periods left
 };
 
 }  // namespace synwave::mux::fic

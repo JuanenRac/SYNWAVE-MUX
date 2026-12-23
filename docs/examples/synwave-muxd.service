@@ -1,0 +1,20 @@
+# systemd unit for synwave-muxd. Adjust the paths and the user.
+[Unit]
+Description=SYNWAVE DAB multiplex service
+After=network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+ExecStart=/opt/synwave/bin/synwave-muxd --config /etc/synwave/muxd.conf
+Restart=always
+RestartSec=2
+WatchdogSec=30
+DynamicUser=yes
+StateDirectory=synwave-muxd
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
