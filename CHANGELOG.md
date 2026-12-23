@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+- README (eight languages): the quick facts give the number of automated tests. The list of repositories includes SYNWAVE-IOS.
+
 ## [0.0.3] - Multiplex service, EDI transport, time stamps and RDS additions
 
 ### Added
