@@ -6,6 +6,10 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- Two network paths for EDI: the output can send every datagram to a second address (`udp2_address`, `udp2_port`) and a UDP input can have a second path (`input2.N`, `redundancy_window`) whose packets are joined, once and in order (`include/synwave/redundancy.hpp`). Plain AF and PFT fragments. Tried on the host and over the loopback address only.
+- Sequence and loss statistics of network inputs (`include/synwave/link_stats.hpp`): lost, repeated, late and restarted numbering, and figures for each path, in the state file of `synwave-muxd`.
+- Fault injection for the host tests (`include/synwave/fault.hpp`): loss, bursts, repetition, delay, damage and truncation from a fixed seed, and tests of what the two paths and the Reed-Solomon protection recover (`tests/test_edi_redundancy.cpp`).
+- Table in `docs/RUNNING.md` of what is and is not implemented of EDI and its protection.
 - Multiplex service `synwave-muxd` (`tools/synwave_muxd.cpp`, `include/synwave/service.hpp`, guide in `docs/RUNNING.md`): settings file, one frame every 24 ms, inputs by sub-channel (silence, looped file, EDI over TCP, EDI over UDP with PFT), outputs to ETI, EDI and I/Q files with a size limit, EDI over TCP and UDP (off by default), a state file, clean stop and systemd notification. Simulation only; nothing is transmitted and no receiver has read its output.
 - EDI over TCP (`include/synwave/stream.hpp`): a listener for a source, a server that hands the output to its clients and drops a slow one, and the splitting of a stream into AF packets.
 - Time stamps: TIST in ETI(NI), the time stamp of the DETI item in EDI, with a TAI-UTC difference set by hand, and an optional check that the system clock is synchronised.

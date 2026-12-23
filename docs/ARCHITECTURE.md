@@ -52,6 +52,10 @@ Limits: no unequal error protection nor set B, no transmitter identification (TI
 
 `include/synwave/udp.hpp` sends the datagrams over IPv4 UDP. **Sending is off by default** (`udp_enabled`); the settings are in `docs/examples/edi_out.conf`. It has been exercised on the loopback address only: nothing has been exchanged with other EDI equipment.
 
+## Two paths, statistics and faults
+
+`include/synwave/link_stats.hpp` follows the AF sequence numbers (lost, repeated, late, restarted source). `include/synwave/redundancy.hpp` receives a stream over one or two paths and delivers each packet once and in order; how it is used and what it does not do is in `docs/RUNNING.md`. `include/synwave/fault.hpp` is a simulated path that loses, repeats, delays and damages datagrams from a seed, for the host tests (`tests/test_edi_redundancy.cpp`). All of it runs on a computer.
+
 ## Today
 
 A check of the planned frequency against the FM and DAB target bands, the FM composite model and the basic RDS generator, the EDI input reader, the DAB FIC generator, a multiplexer with ETI and EDI output, the PFT layer, the configuration text of the multiplex and a reference model of the channel coding and OFDM, in C++, with host tests. The multiplexer has no packet data and no linking; the service below connects it to sources by file or network.

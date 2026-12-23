@@ -17,6 +17,27 @@ build/synwave-muxd --config docs/examples/muxd.conf
 
 For each sub-channel, `input.N` is `silence` (zeros), `file:PATH` (the raw sub-channel bytes, looped; for DAB+ a file of whole super frames), `tcp:ADDRESS:PORT` (the service listens, the encoder connects and sends AF packets) or `udp:ADDRESS:PORT` (AF packets or PFT fragments). From a network source the service takes the sub-channel item whose identifier is N, or the only one there is. A source is buffered for `prebuffer_frames` before it is used; without data the sub-channel sends zeros and the state shows `stale` or `buffering`.
 
+## Two network paths
+
+The same stream can travel twice. On the way out, `udp2_address` and `udp2_port` send every datagram to a second address too. On the way in, `input2.N = udp:ADDRESS:PORT` adds a second path to a `udp` input: both must carry the same datagrams from one source (same AF sequence numbers). A packet that either path brings, or that the fragments of both rebuild together, is used once and in order. A missing packet is waited for until `redundancy_window` later ones (default 8, one packet is 24 ms) are held. With two paths only packets with a right AF CRC are taken.
+
+The state of each network input then shows `seq_lost`, `seq_duplicated`, `seq_reordered`, `seq_restarts` and, under `paths`, the datagrams, the damaged ones, the packets and the losses of each path. A packet lost at the very end of a stream cannot be counted.
+
+## EDI and protection: what is and is not implemented
+
+The framing follows the public specifications ETSI TS 102 821 (DCP: AF and PFT layers) and ETSI TS 102 693 (EDI). Nothing has been checked against equipment or software of others.
+
+| Item | State |
+|---|---|
+| AF packets: header, sequence number, CRC, TAG packet | implemented, output and input |
+| TAG items `*ptr`, `deti` (FIC, time stamp), `est<n>` | implemented; mode I on output |
+| TAG items `info`, `nasc`, `frpd`, `*dmy` | accepted and ignored on input, not sent |
+| PFT fragments with header CRC and optional source and destination addresses | implemented |
+| Reed-Solomon RS(255,207) protection and interleaving | implemented; settings for up to 5 lost fragments of a packet |
+| Two-path merging | a method of this project, not part of those specifications |
+| TCF files of the TAG items (without AF), multicast, IPv6, retransmission requests | not implemented |
+| Security or authentication of the stream | not implemented; use it on a network you trust |
+
 ## Signalling
 
 Besides the labels and the multiplex organisation, `multiplex.conf` can set:
