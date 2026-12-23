@@ -1,0 +1,58 @@
+# Running the DAB multiplex service
+
+`synwave-muxd` makes one logical frame every 24 ms from the multiplex configuration and the data of each sub-channel. It is a simulation on a computer: nothing is transmitted and no device is driven. Every use of the network is off until the settings turn it on.
+
+## Build and start
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+build/synwave-muxd --config docs/examples/muxd.conf --check
+build/synwave-muxd --config docs/examples/muxd.conf
+```
+
+`--check` reads the settings and the multiplex configuration without opening sockets or writing outputs. The settings are explained in `docs/examples/muxd.conf`, the multiplex in `docs/examples/multiplex.conf`. Relative paths start at the folder of the settings file.
+
+## Inputs
+
+For each sub-channel, `input.N` is `silence` (zeros), `file:PATH` (the raw sub-channel bytes, looped; for DAB+ a file of whole super frames), `tcp:ADDRESS:PORT` (the service listens, the encoder connects and sends AF packets) or `udp:ADDRESS:PORT` (AF packets or PFT fragments). From a network source the service takes the sub-channel item whose identifier is N, or the only one there is. A source is buffered for `prebuffer_frames` before it is used; without data the sub-channel sends zeros and the state shows `stale` or `buffering`.
+
+## Signalling
+
+Besides the labels and the multiplex organisation, `multiplex.conf` can set:
+
+| Section | Key | Meaning |
+|---|---|---|
+| `[ensemble]` | `ecc`, `lto_half_hours`, `international_table` | country and local time offset (FIG 0/9) |
+| `[ensemble]` | `date_time = on` | date and time in UTC (FIG 0/10) |
+| `[ensemble]` | `reconfiguration_count` | FIG 0/7 |
+| `[service]` | `language` (hexadecimal code of ETSI TS 101 756) | FIG 0/5 |
+| `[service]` | `programme_type` (0 to 31) | FIG 0/17 |
+| `[service]` | `announcements`, `clusters` | announcement support (FIG 0/18) |
+| `[service]` | `slideshow = on` | MOT slideshow in the X-PAD (FIG 0/8 and 0/13) |
+
+An announcement is switched on with `control_file`: one line for each, `cluster types sub-channel`, for example `1 traffic,news 1`. The file is read about once a second; removing the line ends the announcement (FIG 0/19).
+
+## Time stamps
+
+With `time_stamps = on` each frame carries the time (TIST in ETI, the time stamp of the DETI item in EDI). `tai_utc` is the difference between TAI and UTC in seconds, set by hand, so nothing needs the Internet. On Linux the service warns when the system clock is not synchronised, and `require_synced_clock = on` refuses to start then. A jump of the clock of more than a second moves the multiplex instead of sending a burst (`resyncs` in the state).
+
+## Checking the output with other programs
+
+Set `eti_file`, `edi_file` or `iq_file` (or `edi_tcp_listen`), let the service run and stop it. These programs are not part of SYNWAVE and are not included; the lines below follow their usual options, so compare them with the version you have. None of these checks has been done yet.
+
+```sh
+etisnoop -i out.eti                              # FIC contents, CRCs and repetition of the FIGs
+dablin -f eti out.eti                            # play a service from the ETI file
+dablin -f edi out.edi                            # the same from the EDI file
+nc 127.0.0.1 9100 | dablin -f edi                # live, with edi_tcp_listen
+welle-cli -f out.iq -c 5A -p "Radio One"         # I/Q at 2.048 MS/s; choose the sample format welle-cli expects
+```
+
+`iq_format` is `cf32` (default), `cs16` or `cu8`, interleaved I and Q. I/Q takes 16 MB for each second in `cf32` and every output file is limited by `file_max_mb` (it is then renamed to `*.1`), so keep captures short and write them to a fast disk. The first 15 logical frames of the I/Q signal are incomplete (time interleaving).
+
+The super frames that SYNWAVE-ENCODER makes by itself carry silent audio, so a player shows the labels, the dynamic label and the slideshow, not sound.
+
+## Stop, supervision and state
+
+SIGINT or SIGTERM stops the service after the frame in hand; output files stay complete. The status file is one line of JSON, replaced in one step, so another program can read it at any moment. Example systemd units are next to the example settings in `docs/examples`.

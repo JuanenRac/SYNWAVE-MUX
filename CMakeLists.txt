@@ -44,3 +44,21 @@ target_compile_definitions(test_multiplex_config PRIVATE SYNWAVE_MUX_EXAMPLE_MUL
 if(WIN32)
   target_link_libraries(test_edi_out PRIVATE ws2_32)
 endif()
+
+# The service (tools/synwave_muxd.cpp) and its tests.
+add_executable(synwave-muxd tools/synwave_muxd.cpp)
+target_include_directories(synwave-muxd PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+# The modulator of the I/Q file must keep up with real time, so the service is optimised even in a Debug build.
+if(NOT MSVC)
+  target_compile_options(synwave-muxd PRIVATE -O2)
+endif()
+synwave_test(test_fig_information)
+synwave_test(test_time)
+synwave_test(test_service)
+target_compile_definitions(test_service PRIVATE SYNWAVE_MUX_EXAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/docs/examples")
+add_test(NAME muxd_example
+         COMMAND synwave-muxd --config "${CMAKE_CURRENT_SOURCE_DIR}/docs/examples/muxd.conf" --check)
+if(WIN32)
+  target_link_libraries(synwave-muxd PRIVATE ws2_32)
+  target_link_libraries(test_service PRIVATE ws2_32)
+endif()
