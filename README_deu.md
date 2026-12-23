@@ -82,13 +82,13 @@ Das DETI-Element folgt ETSI TS 102 693 (Bild 6): Flags und Framezähler (FCTH mo
 
 ### Fast Information Channel (FIC)
 
-`include/synwave/fic.hpp` erzeugt den FIC eines DAB-Ensembles im Übertragungsmodus I aus einer Liste von Subkanälen und Diensten (ETSI EN 300 401): 30 Bytes FIGs und eine CRC je FIB, drei FIBs je 24 ms. `Carousel::next` liefert die 96 Bytes des nächsten CIF: FIG 0/0 zuerst in jedem vierten, FIG 0/1 und FIG 0/2 vollständig alle 96 ms und die Labels (FIG 1/0 und FIG 1/1) im verbleibenden Platz, jedes mindestens einmal pro Sekunde. Nur Audio im Stream-Modus mit gleichem Fehlerschutz, Profil A, und 16-Bit-Dienstkennungen: noch keine Paketdaten, kein Programmtyp, Datum und Uhrzeit, Ansagen oder Verlinkung. Er erzeugt Bytes auf einem Host.
+`include/synwave/fic.hpp` erzeugt den FIC eines DAB-Ensembles im Übertragungsmodus I aus einer Liste von Subkanälen und Diensten (ETSI EN 300 401): 30 Bytes FIGs und eine CRC je FIB, drei FIBs je 24 ms. `Carousel::next` liefert die 96 Bytes des nächsten CIF: FIG 0/0 zuerst in jedem vierten, FIG 0/1 und FIG 0/2 vollständig alle 96 ms und die Labels (FIG 1/0 und FIG 1/1) im verbleibenden Platz, jedes mindestens einmal pro Sekunde. Nur Audio im Stream-Modus mit gleichem Fehlerschutz, Profil A, und 16-Bit-Dienstkennungen: keine Paketdaten und keine Verlinkung. Datum und Uhrzeit, Land, Sprache, Programmtyp, Ansagen und die Slideshow-Signalisierung sind optional (siehe `docs/RUNNING.md`). Er erzeugt Bytes auf einem Host.
 
 ### Multiplex sowie ETI- und EDI-Ausgang
 
-`include/synwave/multiplex.hpp` verbindet den FIC mit dem Hauptdienstkanal: alle 24 ms liefert `Multiplexer::next` einen logischen Frame mit den 96 Bytes FIC und je Subkanal den nächsten Bitrate mal 3 Bytes der hineingeschobenen Daten (bei DAB+ die Superframes des Encoders). Ein Subkanal ohne vollständigen Frame sendet Nullen und zählt einen Unterlauf; seine Warteschlange ist begrenzt. `write_eti_ni` schreibt den Frame als ETI(NI) (ETSI ETS 300 799): Synchronwort, Frame-Charakterisierung, Stream-Charakterisierung, Kopf-CRC, Hauptstrom und dessen CRC, auf 6144 Bytes aufgefüllt, ohne Zeitstempel. `read_eti_ni` prüft all das und wird von den Tests benutzt.
+`include/synwave/multiplex.hpp` verbindet den FIC mit dem Hauptdienstkanal: alle 24 ms liefert `Multiplexer::next` einen logischen Frame mit den 96 Bytes FIC und je Subkanal den nächsten Bitrate mal 3 Bytes der hineingeschobenen Daten (bei DAB+ die Superframes des Encoders). Ein Subkanal ohne vollständigen Frame sendet Nullen und zählt einen Unterlauf; seine Warteschlange ist begrenzt. `write_eti_ni` schreibt den Frame als ETI(NI) (ETSI ETS 300 799): Synchronwort, Frame-Charakterisierung, Stream-Charakterisierung, Kopf-CRC, Hauptstrom und dessen CRC, auf 6144 Bytes aufgefüllt, mit Zeitstempel, wenn der Frame eine Zeit hat. `read_eti_ni` prüft all das und wird von den Tests benutzt.
 
-`include/synwave/edi_out.hpp` schreibt denselben Frame als AF-Paket mit einem DETI-Element und je Strom einem Element `est<n>` (ETSI TS 102 693), das der EDI-Eingangsleser annimmt. Nur Modus I; keine Zeitstempel für Gleichwellennetze. Kanalcodierung und Modulation sind nicht geschrieben.
+`include/synwave/edi_out.hpp` schreibt denselben Frame als AF-Paket mit einem DETI-Element und je Strom einem Element `est<n>` (ETSI TS 102 693), das der EDI-Eingangsleser annimmt. Nur Modus I; die Zeitstempel wurden nicht in einem Gleichwellennetz erprobt.
 
 ### PFT-Schicht und UDP
 
@@ -98,7 +98,7 @@ Das DETI-Element folgt ETSI TS 102 693 (Bild 6): Flags und Framezähler (FCTH mo
 
 ## 🔧 Was heute vorhanden ist
 
-In C++ mit Host-Tests: eine Prüfung der geplanten Frequenz gegen die FM- und DAB-Zielbänder, das FM-Composite-Modell und der einfache RDS-Generator, der EDI-Eingangsleser, der DAB-FIC-Generator, ein Multiplexer mit ETI- und EDI-Ausgang und die PFT-Schicht. Der Multiplexer kennt keine Konfiguration für Paketdaten, Datum und Uhrzeit, Ansagen oder Verlinkung und ist noch nicht mit den anderen Stufen verbunden.
+Eine Prüfung der geplanten Frequenz gegen die Zielbänder für FM und DAB, das FM-Multiplexsignalmodell und der einfache RDS-Generator, der EDI-Eingangsleser, der DAB-FIC-Generator, ein Multiplexer mit ETI- und EDI-Ausgang, die PFT-Schicht, die Konfigurationsdatei des Multiplex und ein Referenzmodell von Kanalcodierung und OFDM, in C++, mit Tests auf dem Rechner. Ein Dienst verbindet den Multiplexer über Dateien oder Netzwerk mit den Quellen, mit Zeitstempeln und optionaler Service-Information. Der Multiplexer kennt keine Paketdaten und keine Verlinkung. Mit anderen Geräten wurde nichts ausgetauscht. EDI kann außerdem über zwei Netzwerkwege laufen, die am Eingang zusammengeführt werden, mit Verluststatistik und Fehlereinspeisung für die Tests; nur auf dem Rechner und über die Loopback-Adresse erprobt. Auch ein Gleichwellennetz und der Verlust der Zeitreferenz werden simuliert, nur auf dem Rechner; es wird nichts gesendet.
 
 ## 📊 Projektstatus
 

@@ -37,6 +37,7 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- README (eight languages) brought up to date from the shared sources: what is here today and the features row of the status table now say what is in the repository.
 - With `require_synced_clock = on`, `synwave-muxd` also checks the clock while running and leaves the time stamps out once it has been without its source for longer than `time_holdover_s` (default 0). Before, it only checked at start.
 - README (eight languages) brought up to date from the shared sources: the FIC, the DAB multiplexer with ETI and EDI output, PFT with FEC and the current EDI input.
 
