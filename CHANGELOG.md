@@ -6,6 +6,7 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- RDS: alternative frequencies (method A), clock-time (4A), Enhanced Other Networks (14A and 14B), radio text A/B flag, traffic flags, a group order that can be set (`rds_sequence`), and new content while the stream runs (`BitStream::update`, `MpxEncoder::update_rds`). Settings `rds_af`, `rds_ct`, `rds_ct_offset`, `rds_eon1_...` to `rds_eon4_...`. Host tests read the groups back from the coded bits (`tests/test_rds_services.cpp`); no receiver has read them.
 - Simulated single frequency network (`include/synwave/sfn.hpp`): reading of the time stamps, static delay of each site, late, early, duplicate and missing frames, a simulated clock with holdover, a latched mute and a check against the guard interval, with tests of two sites from a fixed seed (`tests/test_sfn.cpp`). Host model only; nothing is emitted and `synwave-muxd` does not use it.
 - `time_holdover_s` in the settings of `synwave-muxd` and `time_reference` in its state file.
 - Two network paths for EDI: the output can send every datagram to a second address (`udp2_address`, `udp2_port`) and a UDP input can have a second path (`input2.N`, `redundancy_window`) whose packets are joined, once and in order (`include/synwave/redundancy.hpp`). Plain AF and PFT fragments. Tried on the host and over the loopback address only.
@@ -27,6 +28,7 @@ All notable changes to this project are documented here.
 
 ### Fixed
 
+- The stereo bit of the RDS decoder identification goes with the fourth name segment, not the first. `rds_ta` without `rds_tp` is now refused; without radio text the four name segments follow each other.
 - An AF packet without a CRC now keeps its two-byte CRC field, set to 0000, as TS 102 821 clause 6.1 says, in the EDI input reader and the synthetic frame generator. Before, a conforming packet of this kind was rejected for its length.
 - The DETI item of the EDI input now follows ETSI TS 102 693: the frame count is FCTH and FCT, the ETI header (STAT, MID, FP, MNSC) is read, RFUD is accepted and the size of the FIC must agree with the transmission mode. Before, a conforming frame was rejected as a bad DETI item.
 - The optional TAG items `info`, `nasc` and `frpd` are accepted and ignored instead of rejected as unknown.
