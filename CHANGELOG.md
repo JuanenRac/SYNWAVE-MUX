@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.0.3] - Multiplex service, EDI transport, time stamps and RDS additions
+
 ### Added
 
 - RDS: alternative frequencies (method A), clock-time (4A), Enhanced Other Networks (14A and 14B), radio text A/B flag, traffic flags, a group order that can be set (`rds_sequence`), and new content while the stream runs (`BitStream::update`, `MpxEncoder::update_rds`). Settings `rds_af`, `rds_ct`, `rds_ct_offset`, `rds_eon1_...` to `rds_eon4_...`. Host tests read the groups back from the coded bits (`tests/test_rds_services.cpp`); no receiver has read them.
