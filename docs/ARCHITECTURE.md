@@ -14,6 +14,23 @@ FM only, one carrier, no power amplifier. SYNWAVE-MUX builds the FM composite (M
 
 `MpxEncoder` makes one composite sample per left/right sample pair: the mono sum, the 38 kHz difference signal, the 19 kHz pilot (about 9 %) and RDS on 57 kHz (three times the pilot, so locked to it). A composite sample of 1.0 stands for the reference deviation (75 kHz at most). `rds.hpp` holds the RDS block coding, the group scheduler and a decoder used by the tests. All settings come from a configuration text, see `docs/examples/mux.conf`.
 
+## RDS
+
+| Data | Groups | Notes |
+|---|---|---|
+| PI, PTY, TP | all | |
+| PS, TA, music/speech, stereo flag | 0A | one of the four segments in each |
+| AF (method A, at most 25) | 0A | |
+| Radio text (64 characters) | 2A | the A/B flag flips when the text changes |
+| Clock-time | 4A | UTC and a local offset; only after `set_clock`, at the change of minute |
+| Other networks (EON, at most 4 stations) | 14A, 14B | PI, PS, PTY, TP, TA and AF; 14B when an announcement starts |
+
+`update` (on `BitStream`) and `update_rds` (on `MpxEncoder`) change the content from the next group on. The order of the groups is 0A and 2A in turns, with a 14A after two of each when there are other stations, or the one of `rds_sequence`. Characters are printable ASCII; the RDS character table differs from ASCII at `$`, `^`, the grave accent and `~`, so avoid those four.
+
+`encoder_settings` of SYNWAVE-SERVER is text in this format. No program in this repository fetches it or runs the composite in real time, so a person has to carry it over.
+
+Not verified: no receiver and no independent decoder has read this stream; the tests read it with code of this repository. PTYN, TMC, RT+, paging, ODA, method B of alternative frequencies and the RDS2 subcarriers are not made.
+
 ## EDI input
 
 `include/synwave/edi.hpp` is the model of a DAB+ multiplex arriving as EDI from an external encoder or multiplexer, so that SYNWAVE can transmit and monitor a multiplex whose audio was coded elsewhere. The reader is strict: a frame that is not exactly what the settings allow is rejected with a named reason (`Error`), and nothing is repaired.

@@ -55,6 +55,32 @@ public:
         return out;
     }
 
+    // New RDS content (name, text, flags, frequencies, clock and other stations) while the composite runs; levels and
+    // switches of the composite keep their values. An empty string on success; otherwise the problem, and nothing changes.
+    std::string update_rds(const MpxConfig& source) {
+        MpxConfig next = config_;
+        next.rds_pi = source.rds_pi;
+        next.rds_ps = source.rds_ps;
+        next.rds_radiotext = source.rds_radiotext;
+        next.rds_pty = source.rds_pty;
+        next.rds_tp = source.rds_tp;
+        next.rds_ta = source.rds_ta;
+        next.rds_music = source.rds_music;
+        next.rds_af = source.rds_af;
+        next.rds_ct = source.rds_ct;
+        next.rds_ct_offset_half_hours = source.rds_ct_offset_half_hours;
+        next.rds_eon = source.rds_eon;
+        next.rds_sequence = source.rds_sequence;
+        const std::string problem = bits_.update(next);
+        if (problem.empty()) {
+            config_ = next;
+        }
+        return problem;
+    }
+
+    // UTC time of the next RDS group, for the clock-time (see rds::GroupScheduler::set_clock).
+    void set_clock(double unix_seconds) { bits_.set_clock(unix_seconds); }
+
     // Carrier deviation, in hertz, that a composite sample stands for.
     double deviation_hz(double sample) const { return sample * config_.max_deviation_hz; }
 

@@ -6,6 +6,7 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- RDS: alternative frequencies (method A), clock-time (4A), Enhanced Other Networks (14A and 14B), radio text A/B flag, traffic flags, a group order that can be set (`rds_sequence`), and new content while the stream runs (`BitStream::update`, `MpxEncoder::update_rds`). Settings `rds_af`, `rds_ct`, `rds_ct_offset`, `rds_eon1_...` to `rds_eon4_...`. Host tests read the groups back from the coded bits (`tests/test_rds_services.cpp`); no receiver has read them.
 - Two network paths for EDI: the output can send every datagram to a second address (`udp2_address`, `udp2_port`) and a UDP input can have a second path (`input2.N`, `redundancy_window`) whose packets are joined, once and in order (`include/synwave/redundancy.hpp`). Plain AF and PFT fragments. Tried on the host and over the loopback address only.
 - Sequence and loss statistics of network inputs (`include/synwave/link_stats.hpp`): lost, repeated, late and restarted numbering, and figures for each path, in the state file of `synwave-muxd`.
 - Fault injection for the host tests (`include/synwave/fault.hpp`): loss, bursts, repetition, delay, damage and truncation from a fixed seed, and tests of what the two paths and the Reed-Solomon protection recover (`tests/test_edi_redundancy.cpp`).
@@ -25,6 +26,7 @@ All notable changes to this project are documented here.
 
 ### Fixed
 
+- The stereo bit of the RDS decoder identification goes with the fourth name segment, not the first. `rds_ta` without `rds_tp` is now refused; without radio text the four name segments follow each other.
 - An AF packet without a CRC now keeps its two-byte CRC field, set to 0000, as TS 102 821 clause 6.1 says, in the EDI input reader and the synthetic frame generator. Before, a conforming packet of this kind was rejected for its length.
 - The DETI item of the EDI input now follows ETSI TS 102 693: the frame count is FCTH and FCT, the ETI header (STAT, MID, FP, MNSC) is read, RFUD is accepted and the size of the FIC must agree with the transmission mode. Before, a conforming frame was rejected as a bad DETI item.
 - The optional TAG items `info`, `nasc` and `frpd` are accepted and ignored instead of rejected as unknown.

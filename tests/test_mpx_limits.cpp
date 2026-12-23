@@ -421,11 +421,8 @@ int main() {
             c.rds_radiotext.clear();
             rds::GroupScheduler scheduler(c);
             std::string name;
-            for (int n = 0; n < 8; ++n) {
-                const rds::Group group = scheduler.next();
-                if (n % 2 != 0) {
-                    continue;  // without radio text each segment of the name is sent twice in a row
-                }
+            for (int n = 0; n < 4; ++n) {
+                const rds::Group group = scheduler.next();  // without radio text every group carries the next segment
                 name.push_back(static_cast<char>(group[3] >> 8));
                 name.push_back(static_cast<char>(group[3] & 0xFF));
             }
