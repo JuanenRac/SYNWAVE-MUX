@@ -34,7 +34,7 @@ not transmit them.
 | `ensemble_label`, `ensemble_short_label` | SYNWAVE TEST, SYNWAVE | name of the multiplex |
 | `ensemble_id`, `ecc` | E5F0, E2 | laboratory identifiers of Spain; a real multiplex uses the ones it was given |
 | `lto_half_hours` | auto | local time offset from UTC |
-| `encoder`, `encoder_command` | odr | `odr`, `custom` or `none`; a command of your own takes `{bitrate}`, `{port}`, `{id}`, `{dls}`, `{slides}` |
+| `encoder`, `encoder_command` | odr | `odr`, `custom` or `none`; a command of your own takes `{bitrate}`, `{port}`, `{id}`, `{dls}`, `{slides}`, `{sbr}` (1 or 0) |
 | `monitor_device` | default | audio output that plays the station chosen to be heard |
 | `eti_tcp_listen`, `edi_tcp_listen` | 127.0.0.1:9101, 9100 | live ETI(NI) and EDI for programs that connect |
 | `edi_udp` | (off) | `address:port` to send EDI over UDP |
@@ -56,8 +56,21 @@ On the loopback address, every request with `Authorization: Bearer <token of tok
 
 A station has `name`, `label` (16 characters without accents), `short_label`, `url`, `backup_url`, `fallback_file` (a
 file name in `data_dir/media`), `text`, `genre` (programme type 0 to 31), `language` (code of ETSI TS 101 756, 10 is
-Spanish), `sid` (four hexadecimal digits), `bitrate_kbps` (96), `loudness`, `enabled` and `logo_from_stream`. With equal
+Spanish), `sid` (four hexadecimal digits), `bitrate_kbps` (96), `loudness`, `enabled`, `logo_from_stream` and `sbr` (false). With equal
 protection 3-A a station of 96 kbit/s takes 72 of the 864 capacity units, so twelve fit.
+
+## HE-AAC (SBR)
+
+`sbr` set to `false` (as shipped) does **not** mean plain AAC LC: nothing is said to the encoder about it, and ODR-AudioEnc
+chooses from the bit rate. For the stereo sound of these stations it uses SBR with parametric stereo (HE-AAC v2) up to
+48 kbit/s, SBR (HE-AAC) from 56 to 80 kbit/s, and AAC LC from 88 kbit/s.
+
+`sbr` set to `true` gives ODR-AudioEnc its `--sbr` option: SBR without parametric stereo at every bit rate. So it changes
+nothing from 56 to 80 kbit/s, it replaces AAC LC from 88 kbit/s, and **up to 48 kbit/s it turns parametric stereo off**,
+which can sound worse. It has not been tried with a receiver.
+
+A command of your own gets the choice in `{sbr}` (1 or 0) and must act on it. `GET /status` says `sbr_available: true`
+with `encoder = odr`, or with a command that has `{sbr}`; else the value is stored and not used.
 
 Alarms: `BACKUP`, `FILE` (another source is playing), `SILENCE` (nothing sounds), `DEAD_AIR` (the source sends silence),
 `ENCODER`, `MUX_INPUT` and `CHAIN`.

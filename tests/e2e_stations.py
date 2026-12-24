@@ -143,7 +143,8 @@ def main() -> None:
                       "    while True:\n        piece = sys.stdin.buffer.read1(4096)\n        if not piece:\n"
                       "            break\n        out.write(piece)\n        out.flush()\n", encoding="utf-8")
     player.chmod(0o755)
-    entries = [{"id": n, "name": f"Test Radio {n}", "url": f"{base}/main/{n}", "backup_url": f"{base}/backup/{n}"}
+    entries = [{"id": n, "name": f"Test Radio {n}", "url": f"{base}/main/{n}", "backup_url": f"{base}/backup/{n}",
+                "sbr": n == 2}  # at 96 kbit/s the encoder uses SBR only when told to
                for n in range(1, COUNT + 1)]
     (folder / "seed.json").write_text(json.dumps({"stations": entries}), encoding="utf-8")
     (folder / "stations.conf").write_text(
@@ -198,6 +199,8 @@ def main() -> None:
             seen.clear()
             found, _, pads = decoder.decode(data, bitrate)
             labels = [label["text"] for label in pads.labels]
+            if found["audio"].get("sbr") is not (ident == 2) or found["audio"].get("ps"):
+                fail(f"SBR of sub-channel {ident}: {found['audio']}")
             if found["counts"]["superframes"] < 80 or found["counts"]["access_unit_crc_errors"]:
                 fail(f"DAB+ of sub-channel {ident}: {found['counts']} {found['issues']}")
             if f"Artist {ident} - Song of main {ident}" not in labels:
