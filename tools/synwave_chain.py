@@ -33,6 +33,8 @@ STOP_WAIT_S = 5.0
 # Keys of synwave-muxd that this service writes itself, or that would end a service that has to keep running.
 MANAGED_MUX_KEYS = ("multiplex_file", "status_file", "status_interval_ms", "pace", "max_frames", "start_time")
 OUTPUT_FILE_KEYS = ("eti_file", "edi_file", "iq_file")
+# Sources that are an EDI input of synwave-muxd, fed by an encoder that this service does not start.
+NETWORK_SOURCES = ("tcp", "udp")
 
 
 class ConfigError(Exception):
@@ -166,10 +168,12 @@ class Config:
         kind, colon, name = value.partition(":")
         if colon and name and kind in ("file", "external"):
             return kind, self.input_path(name)
+        if colon and name and kind in NETWORK_SOURCES:
+            return kind, name  # synwave-muxd checks the address and the port
         if kind == "tone":
             raise ConfigError(where + "a tone cannot be a source: there is no audio codec here. Use file:PATH with coded "
                               "audio, or external:FILE with an encoder of your own")
-        raise ConfigError(where + "a source is silence, external:FILE, file:PATH or none")
+        raise ConfigError(where + "a source is silence, external:FILE, tcp:ADDRESS:PORT, udp:ADDRESS:PORT, file:PATH or none")
 
     def check_sources(self) -> None:
         try:
@@ -186,6 +190,11 @@ class Config:
                 raise ConfigError(f"source.{ident}: synwave-encoderd makes DAB+ only, and this sub-channel carries DAB audio")
             if (ident in self.pad_files or ident in self.slides_dirs) and kind != "silence":
                 raise ConfigError(f"pad_file.{ident} and slides_dir.{ident} go with source.{ident} = silence")
+        taken = {str(self.numbers["encoder_port_base"] + ident): ident for ident in self.encoder_ids()}
+        for ident, (kind, name) in sorted(self.sources.items()):
+            if kind == "tcp" and name.rpartition(":")[2] in taken:
+                raise ConfigError(f"source.{ident}: this port is the one of the encoder of sub-channel "
+                                  f"{taken[name.rpartition(':')[2]]}")
 
     def encoder_ids(self) -> list:
         return sorted(ident for ident, (kind, _) in self.sources.items() if kind in ("silence", "external"))
@@ -198,6 +207,8 @@ class Config:
                 lines.append(f"input.{ident} = file:{name}")
             elif kind in ("silence", "external"):
                 lines.append(f"input.{ident} = tcp:127.0.0.1:{self.numbers['encoder_port_base'] + ident}")
+            elif kind in NETWORK_SOURCES:
+                lines.append(f"input.{ident} = {kind}:{name}")
         lines += [f"{key} = {value}" for key, value in sorted(self.mux_settings.items())]
         return "\n".join(lines) + "\n"
 
@@ -374,7 +385,8 @@ class Chain:
                 "state": state, "uptime_s": round(now - self.began, 1),
                 # As configured when the service started.
                 "ensemble": self.config.ensemble,
-                "sources": [{"subchannel": ident, "source": kind,
+                # An encoder that sends EDI over the network is an external one too.
+                "sources": [{"subchannel": ident, "source": "external" if kind in NETWORK_SOURCES else kind,
                              "bitrate_kbps": self.config.sub_channels[ident]["bitrate"] or None}
                             for ident, (kind, _) in sorted(self.config.sources.items())],
                 "processes": [child.report(now) for child in self.children], "mux": mux, "encoders": encoders}

@@ -4,6 +4,11 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- EDI input: frames with the STI-D profile (`DSTI`, ETSI TS 102 693), which an audio encoder sends to a multiplexer, are read by the network inputs of `synwave-muxd`; `allow_sti` (off by default) does the same for the reader.
+- DAB chain service: `source.N = tcp:ADDRESS:PORT` or `udp:ADDRESS:PORT` takes the sub-channel from an external encoder over EDI. The end-to-end test runs both ways of an external encoder (EDI and super frames on standard output) with a stand-in that codes no audio; no real encoder has been tried, and no audio codec is included.
+
 ## [0.0.4] - FM and DAB signal engines and the DAB chain service
 
 ### Added

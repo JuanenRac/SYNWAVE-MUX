@@ -16,10 +16,11 @@
 
 namespace synwave::mux::edi {
 
-// Model of the EDI input (an ensemble transport interface frame from an external DAB+ encoder or multiplexer): the AF layer
-// (header, TAG packet, CRC) and the TAG items of a DETI frame. It is a strict reader written for the simulator: any frame
-// that is not exactly what the settings allow is rejected with a named reason. The DETI and sub-channel items follow
-// ETSI TS 102 693 (clauses 5.1.3 and 5.1.5); nothing here has seen a real EDI source.
+// Model of the EDI input (a frame from an external DAB+ encoder or multiplexer): the AF layer (header, TAG packet, CRC)
+// and the TAG items of a DETI frame (what a multiplexer sends) or, when the settings allow it, of a DSTI frame (STI-D, what
+// an audio encoder sends to a multiplexer). It is a strict reader written for the simulator: any frame that is not exactly
+// what the settings allow is rejected with a named reason. The items follow ETSI TS 102 693 (clauses 5.1.2 to 5.1.5);
+// nothing here has seen a real EDI source.
 
 constexpr std::size_t kAfHeaderBytes = 10;  // SYNC(2) LEN(4) SEQ(2) AR(1) PT(1)
 constexpr std::size_t kCrcBytes = 2;
@@ -27,6 +28,11 @@ constexpr std::size_t kTagHeaderBytes = 8;  // name(4) length in bits(4)
 constexpr std::size_t kTimestampBytes = 8;      // ATST: UTCO(1) seconds(4) TSTA(3)
 constexpr std::size_t kDetiHeaderBytes = 6;     // flags and frame count(2), STAT, MID/FP, MNSC(2)
 constexpr std::size_t kRfudBytes = 3;
+constexpr std::size_t kDstiHeaderBytes = 2;     // flags and frame count
+constexpr std::size_t kStiHeaderBytes = 3;      // STAT(1) SPID(2)
+constexpr std::size_t kRfadBytes = 9;
+constexpr unsigned kMaxStreamIndex = 2047;      // of an ss<m> item
+constexpr unsigned kNoSubChannelId = 64;        // scid of an STI-D stream, which has none
 constexpr unsigned kFrameCountModulus = 5000;   // FCTH (modulo 20) times 250 plus FCT (modulo 250)
 
 // Settings of the reader. The defaults are the strictest usable ones. Every value can be set from a configuration text
@@ -41,6 +47,7 @@ struct EdiConfig {
     bool strict_sequence = true;              // the stream reader wants each sequence number to follow the last one
     std::uint32_t major = 1;                  // the only AF major version accepted
     std::uint32_t max_minor = 0;              // the highest AF minor version accepted
+    bool allow_sti = false;                   // DSTI (STI-D) frames are rejected unless this is on
 };
 
 // Why a frame was rejected. None means it was accepted.
@@ -64,6 +71,7 @@ enum class Error {
     BadDeti,
     BadSubChannel,
     BadSequence,
+    BadDsti,
 };
 
 inline const char* to_string(Error error) {
@@ -106,6 +114,8 @@ inline const char* to_string(Error error) {
             return "bad sub-channel";
         case Error::BadSequence:
             return "bad sequence";
+        case Error::BadDsti:
+            return "bad dsti";
     }
     return "unknown";
 }
@@ -128,6 +138,7 @@ struct SubChannel {
     unsigned scid = 0;   // 6 bits
     unsigned sad = 0;    // 10 bits
     unsigned tpl = 0;    // 6 bits
+    unsigned stream_id = 0;  // STID of an STI-D stream, 12 bits; its index is then 1 to 2047 and it has no scid
     std::vector<std::uint8_t> data;
 };
 
@@ -140,6 +151,9 @@ struct Frame {
     unsigned protocol_major = 0;
     unsigned protocol_minor = 0;
     bool has_deti = false;
+    bool sti = false;       // a DSTI frame: no FIC, and the sub_channels are its STI-D streams
+    bool has_dsti = false;
+    unsigned spid = 0;      // service provider identifier of the STI header, when there is one
     bool has_timestamp = false;
     unsigned frame_counter = 0;  // frame count of the DETI item, 0 to 4999
     unsigned stat = 0;           // error field of the ETI header
@@ -224,6 +238,8 @@ inline std::string parse_edi_config(std::string_view text, EdiConfig& config) {
             ok = detail::to_bool(value, c.require_crc);
         } else if (key == "allow_unknown_tags") {
             ok = detail::to_bool(value, c.allow_unknown_tags);
+        } else if (key == "allow_sti") {
+            ok = detail::to_bool(value, c.allow_sti);
         } else if (key == "strict_sequence") {
             ok = detail::to_bool(value, c.strict_sequence);
         } else if (key == "edi_major") {
@@ -336,13 +352,66 @@ inline ReadResult read_frame(const EdiConfig& config, const std::uint8_t* data, 
             if (seen_ptr) {
                 return reject(Error::DuplicateTag);
             }
-            if (length != 8 || std::string_view(reinterpret_cast<const char*>(value), 4) != "DETI") {
+            const std::string_view protocol(reinterpret_cast<const char*>(value), length >= 4 ? 4U : 0U);
+            if (length != 8 || (protocol != "DETI" && !(config.allow_sti && protocol == "DSTI"))) {
                 return reject(Error::BadProtocolTag);
             }
+            frame.sti = protocol == "DSTI";
             seen_ptr = true;
             frame.protocol_major = be16(value + 4);
             frame.protocol_minor = be16(value + 6);
-        } else if (tag_name == "deti") {
+        } else if (frame.sti && tag_name == "dsti") {
+            if (frame.has_dsti) {
+                return reject(Error::DuplicateTag);
+            }
+            if (length < kDstiHeaderBytes) {
+                return reject(Error::BadDsti);
+            }
+            const unsigned flags = be16(value);
+            const bool header = (flags & 0x8000U) != 0;     // STIHF
+            const bool timestamp = (flags & 0x4000U) != 0;  // ATSTF
+            const bool rfad = (flags & 0x2000U) != 0;       // RFADF, only with the STI header
+            const unsigned high = (flags >> 8) & 0x1FU;
+            const unsigned low = flags & 0xFFU;
+            const std::size_t need = kDstiHeaderBytes + (header ? kStiHeaderBytes : 0) + (timestamp ? kTimestampBytes : 0) +
+                                     (rfad ? kRfadBytes : 0);
+            if (high >= 20 || low >= 250 || (rfad && !header) || length != need) {
+                return reject(Error::BadDsti);
+            }
+            frame.has_dsti = true;
+            frame.has_timestamp = timestamp;
+            frame.frame_counter = high * 250U + low;
+            std::size_t at = kDstiHeaderBytes;
+            if (header) {
+                frame.stat = value[at];
+                frame.spid = be16(value + at + 1);
+                at += kStiHeaderBytes;
+            }
+            if (timestamp) {
+                frame.timestamp.assign(value + at, value + at + kTimestampBytes);
+            }
+        } else if (frame.sti && tag_name[0] == 's' && tag_name[1] == 's' && be16(name + 2) >= 1 &&
+                   be16(name + 2) <= kMaxStreamIndex) {
+            const unsigned index = be16(name + 2);
+            if (index > config.max_sub_channels) {
+                return reject(Error::BadSubChannel);
+            }
+            for (const SubChannel& known : frame.sub_channels) {
+                if (known.index == index) {
+                    return reject(Error::DuplicateTag);
+                }
+            }
+            // ISTC: rfa(5) TID(3) TIDext(3) CRCSTF(1) STID(12), then at least one data byte.
+            if (length < 4 || (value[0] & 0xF8U) != 0) {
+                return reject(Error::BadSubChannel);
+            }
+            SubChannel sub;
+            sub.index = index;
+            sub.scid = kNoSubChannelId;
+            sub.stream_id = ((static_cast<unsigned>(value[1]) & 0x0FU) << 8) | static_cast<unsigned>(value[2]);
+            sub.data.assign(value + 3, value + length);
+            frame.sub_channels.push_back(std::move(sub));
+        } else if (!frame.sti && tag_name == "deti") {
             if (frame.has_deti) {
                 return reject(Error::DuplicateTag);
             }
@@ -383,7 +452,7 @@ inline ReadResult read_frame(const EdiConfig& config, const std::uint8_t* data, 
             if (rfud) {
                 frame.rfud.assign(value + at, value + at + kRfudBytes);
             }
-        } else if (tag_name[0] == 'e' && tag_name[1] == 's' && tag_name[2] == 't') {
+        } else if (!frame.sti && tag_name[0] == 'e' && tag_name[1] == 's' && tag_name[2] == 't') {
             const unsigned index = static_cast<unsigned char>(tag_name[3]);
             if (index < 1 || index > config.max_sub_channels) {
                 return reject(Error::BadSubChannel);
@@ -416,6 +485,9 @@ inline ReadResult read_frame(const EdiConfig& config, const std::uint8_t* data, 
     }
     if (!seen_ptr) {
         return reject(Error::MissingProtocolTag);
+    }
+    if (frame.sti && !frame.has_dsti) {  // clause 5.1.2: in every packet that carries STI-D
+        return reject(Error::BadDsti);
     }
     result.frame = std::move(frame);
     return result;

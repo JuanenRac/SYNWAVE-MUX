@@ -15,7 +15,7 @@ build/synwave-muxd --config docs/examples/muxd.conf
 
 ## Inputs
 
-For each sub-channel, `input.N` is `silence` (zeros), `file:PATH` (the raw sub-channel bytes, looped; for DAB+ a file of whole super frames), `tcp:ADDRESS:PORT` (the service listens, the encoder connects and sends AF packets) or `udp:ADDRESS:PORT` (AF packets or PFT fragments). From a network source the service takes the sub-channel item whose identifier is N, or the only one there is. A source is buffered for `prebuffer_frames` before it is used; without data the sub-channel sends zeros and the state shows `stale` or `buffering`.
+For each sub-channel, `input.N` is `silence` (zeros), `file:PATH` (the raw sub-channel bytes, looped; for DAB+ a file of whole super frames), `tcp:ADDRESS:PORT` (the service listens, the encoder connects and sends AF packets) or `udp:ADDRESS:PORT` (AF packets or PFT fragments). From a network source the service takes the sub-channel item whose identifier is N, or else the first one; from an audio encoder (EDI with the STI-D profile, `DSTI`) it takes the first stream. Either way the item must hold exactly one logical frame of the sub-channel (bit rate times 3 bytes). A source is buffered for `prebuffer_frames` before it is used; without data the sub-channel sends zeros and the state shows `stale` or `buffering`.
 
 ## Two network paths
 
@@ -130,7 +130,16 @@ python3 tools/synwave_chain.py --config docs/examples/chain.conf --check
 python3 tools/synwave_chain.py --config docs/examples/chain.conf
 ```
 
-The programs have to be in the `PATH` or be named with `encoder_program` and `mux_program`. Each sub-channel takes `silence` (DAB+ super frames of silent audio with the dynamic label), `external:FILE` (DAB+ from an encoder of your own), `file:PATH` (bytes already coded, DAB+ or Layer II) or `none`. There is no audio codec here, so a tone cannot be a source. ETI and EDI go to the files and local network ports written with `mux.` keys.
+The programs have to be in the `PATH` or be named with `encoder_program` and `mux_program`. Each sub-channel takes `silence` (DAB+ super frames of silent audio with the dynamic label), `external:FILE` (DAB+ from an encoder of your own, run by `synwave-encoderd`), `tcp:ADDRESS:PORT` or `udp:ADDRESS:PORT` (EDI from an encoder of your own that runs by itself), `file:PATH` (bytes already coded, DAB+ or Layer II) or `none`. There is no audio codec here, so a tone cannot be a source. ETI and EDI go to the files and local network ports written with `mux.` keys.
+
+### An external DAB+ encoder
+
+SYNWAVE contains no audio codec and ships none. A DAB+ encoder is a separate program that you install and run yourself, and it can be connected in two ways:
+
+- **EDI**, the way of ODR-AudioEnc and other encoders that feed a multiplexer. Write `source.1 = tcp:127.0.0.1:9201` and point the EDI output of the encoder at that address, at the bit rate of the sub-channel. The service does not start or stop that program. The statistics show the source as `external`, and the state of the input is under `mux`.
+- **Standard output**: `source.1 = external:external.conf`, where the program writes DAB+ super frames and `synwave-encoderd` runs it (see `docs/CODEC_STAGES.md` of SYNWAVE-ENCODER).
+
+The licence and the patents of that program are yours to check. ODR-AudioEnc, for example, mixes licences (Apache 2.0, LGPL, GPL and, for its HE-AAC part, the licence of the Fraunhofer FDK AAC library, which grants no patent licence); HE-AAC is covered by patents. SYNWAVE does not include, link or distribute it. Both ways are tested only with a stand-in that codes no audio (`tests/external_encoder_stand_in.py`); no real encoder has been tried.
 
 A program that ends, or whose frame count stands still, is started again, waiting longer each time in a row. The statistics file is JSON replaced in one step: `state` (`starting`, `running`, `degraded`, `stopped`), for each program its `pid`, `restarts`, `stalls` and `last_exit`, and the state of the multiplexer and of each encoder (`null` when a program has not written one). It also carries the ensemble identifier and labels and the source and bit rate of each sub-channel, as configured when the service started. `origin` is `SIMULATED`: nothing is on air. SYNWAVE-SERVER on the same computer reads the file when `SYNWAVE_DAB_CHAIN_FILE` names it (off by default).
 
