@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+# =============================================================================
+# SYNWAVE - tests/e2e_stations.py
+# Copyright (C) 2026 JuanenRac (Electro Hobby 3D) <electrohobby3d@gmail.com>
+# GPL-3.0-or-later - see LICENSE
+# =============================================================================
+"""Ten streaming stations end to end with the real programs on one Linux computer: ffmpeg, ODR-AudioEnc, ODR-PadEnc,
+synwave-muxd and the station service. The streams are tones of this test served on the loopback address with stream titles;
+one is cut to see the backup address, the silence and the way back. The ETI is read back with SYNWAVE-TOOLS: every
+sub-channel, its DAB+ super frames, its label and a slide. No radio. The workflow `Stations` runs it:
+
+    python3 tests/e2e_stations.py --muxd M --tools SYNWAVE-TOOLS/src
+"""
+from __future__ import annotations
+
+import argparse
+import array
+import io
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+API = "http://127.0.0.1:8480"
+ETI_PORT = 9101
+COUNT = 10
+DOWN: set = set()  # mounts that are cut
+
+
+def fail(message: str) -> None:
+    print(f"STATIONS=FAIL {message}")
+    sys.exit(1)
+
+
+class Radio(BaseHTTPRequestHandler):
+    """An Icecast style stream: /main/N and /backup/N repeat a tone at its own pace, with a title every 8000 bytes."""
+
+    sounds: dict = {}
+
+    def log_message(self, *args) -> None:
+        pass
+
+    def do_GET(self) -> None:
+        _, kind, number = self.path.split("/")
+        if self.path in DOWN:
+            self.send_error(404)
+            return
+        sound = self.sounds[int(number)]
+        self.send_response(200)
+        self.send_header("Content-Type", "audio/mpeg")
+        self.send_header("icy-name", f"Test stream {number}")
+        self.send_header("icy-metaint", "8000")
+        self.end_headers()
+        title = f"StreamTitle='Artist {number} - Song of {kind} {number}';".encode()
+        block = bytes([(len(title) + 15) // 16]) + title + bytes(-len(title) % 16)
+        at, sent, started = 0, 0, time.monotonic()
+        try:
+            while self.path not in DOWN:
+                piece = (sound[at:] + sound)[:8000]
+                at = (at + 8000) % len(sound)
+                self.wfile.write(piece + block)
+                sent += len(piece)
+                time.sleep(max(0.0, sent / 16000.0 - 3.0 - (time.monotonic() - started)))  # 128 kbit/s, 3 s ahead
+        except OSError:
+            pass
+
+
+def call(method: str, path: str, value=None, raw=None, token: str = ""):
+    data = raw if raw is not None else None if value is None else json.dumps(value).encode()
+    request = urllib.request.Request(API + path, data=data, method=method, headers={"Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        body = response.read()
+    return json.loads(body)
+
+
+def wait_for(token: str, condition, what: str, seconds: float = 90):
+    end = time.monotonic() + seconds
+    report = None
+    while time.monotonic() < end:
+        try:
+            report = call("GET", "/status", token=token)
+            if condition(report):
+                return report
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.5)
+    fail(f"{what}: {json.dumps(report)}")
+
+
+def station_of(report: dict, ident: int) -> dict:
+    return next(item for item in report["stations"] if item["id"] == ident)
+
+
+def all_on_air(report: dict) -> bool:
+    return (report["chain"]["state"] == "running" and len(report["stations"]) == COUNT and not report["alarms"]
+            and all(item["on_air"] == "main" and item["mux_input"] == "ok" and item["levels"]["peak_l"] > -40
+                    and item["title"] for item in report["stations"]))
+
+
+def take_eti(seconds: float) -> bytes:
+    with socket.create_connection(("127.0.0.1", ETI_PORT), timeout=10) as handle:
+        data = bytearray()
+        wanted = int(seconds / 0.024) * 6144
+        while len(data) < wanted:
+            piece = handle.recv(65536)
+            if not piece:
+                fail("the ETI port closed")
+            data += piece
+    return bytes(data[:wanted])
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--muxd", required=True)
+    parser.add_argument("--tools", required=True)
+    options = parser.parse_args()
+    sys.path.insert(0, str(Path(options.tools).resolve()))
+    from synwave_tools import decoder
+
+    folder = Path(tempfile.mkdtemp(prefix="synwave_stations_"))
+    for number in range(1, COUNT + 1):
+        target = folder / f"tone{number}.mp3"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                        f"sine=frequency={200 + number * 70}:sample_rate=48000:duration=20", "-ac", "2", "-b:a", "128k",
+                        "-write_xing", "0", "-id3v2_version", "0", str(target)], check=True)
+        Radio.sounds[number] = target.read_bytes()
+    radio = ThreadingHTTPServer(("127.0.0.1", 0), Radio)
+    radio.daemon_threads = True
+    threading.Thread(target=radio.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{radio.server_port}"
+
+    player = folder / "player.py"  # stands for aplay: keeps what would be played
+    player.write_text("#!/usr/bin/env python3\nimport sys\nwith open(sys.argv[0] + '.pcm', 'ab') as out:\n"
+                      "    while True:\n        piece = sys.stdin.buffer.read1(4096)\n        if not piece:\n"
+                      "            break\n        out.write(piece)\n        out.flush()\n", encoding="utf-8")
+    player.chmod(0o755)
+    entries = [{"id": n, "name": f"Test Radio {n}", "url": f"{base}/main/{n}", "backup_url": f"{base}/backup/{n}"}
+               for n in range(1, COUNT + 1)]
+    (folder / "seed.json").write_text(json.dumps({"stations": entries}), encoding="utf-8")
+    (folder / "stations.conf").write_text(
+        f"data_dir = out\nseed_file = seed.json\nmux_program = {Path(options.muxd).resolve()}\n"
+        f"monitor_program = {player}\nstall_s = 4\nretry_s = 3\nprobe_s = 5\n", encoding="utf-8")
+    service = subprocess.Popen([sys.executable, str(ROOT / "tools" / "synwave_stations.py"), "--config",
+                                str(folder / "stations.conf")])
+    try:
+        end = time.monotonic() + 10
+        while not (folder / "out" / "api-token").is_file() and time.monotonic() < end:
+            time.sleep(0.1)
+        token = (folder / "out" / "api-token").read_text().strip()
+
+        picture = folder / "logo.png"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=red:size=400x400:duration=1",
+                        "-frames:v", "1", str(picture)], check=True)
+        wait_for(token, lambda r: len(r["stations"]) == COUNT, "the seed list was not loaded")
+        call("PUT", "/stations/1/logo", raw=picture.read_bytes(), token=token)
+        report = wait_for(token, all_on_air, "not all ten stations are on air")
+        print(f"ten stations on air, {report['capacity']['used']} capacity units, levels of 1: "
+              f"{station_of(report, 1)['levels']}")
+
+        request = urllib.request.Request(API + "/listen/2", headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            sound = response.read(192000)
+        samples = array.array("h", sound)
+        if max(samples) < 500:
+            fail("the audio to listen to is silent")
+        call("POST", "/monitor", {"station": 3}, token=token)
+        time.sleep(4)
+        call("POST", "/monitor", {"station": None}, token=token)
+        played = (folder / "player.py.pcm").read_bytes()
+        if len(played) < 300000:
+            fail(f"the audio output got {len(played)} bytes")
+        print(f"listen: {len(sound)} bytes; audio output: {len(played)} bytes")
+
+        time.sleep(20)  # the label and the slide are carried in the PAD
+        eti = take_eti(15)
+        for ident in range(1, COUNT + 1):
+            data, bitrate, transport = decoder.subchannel_of_eti(io.BytesIO(eti), ident)
+            if transport["errors"] or bitrate != 96:
+                fail(f"ETI of sub-channel {ident}: {transport['errors']} errors, {bitrate} kbit/s {transport['issues']}")
+            found, _, pads = decoder.decode(data, bitrate)
+            labels = [label["text"] for label in pads.labels]
+            if found["counts"]["superframes"] < 80 or found["counts"]["access_unit_crc_errors"]:
+                fail(f"DAB+ of sub-channel {ident}: {found['counts']} {found['issues']}")
+            if f"Artist {ident} - Song of main {ident}" not in labels:
+                fail(f"label of sub-channel {ident}: {labels} {found['pad']}")
+            if ident == 1:
+                if not pads.slides:
+                    fail(f"no slide in sub-channel 1: {pads.errors}")
+                print(f"slide received: {len(pads.slides[0]['data'])} bytes")
+            print(f"sub-channel {ident}: {found['counts']['superframes']} super frames, label '{labels[-1]}'")
+        (folder / "sample.eti").write_bytes(eti)
+        environment = dict(os.environ, PYTHONPATH=str(Path(options.tools).resolve()))
+        for module, name in (("synwave_tools.eti", "sample.eti"), ("synwave_tools.edi", "out/chain/out.edi")):
+            done = subprocess.run([sys.executable, "-m", module, str(folder / name)], env=environment,
+                                  capture_output=True, text=True)
+            print(done.stdout[-3000:])
+            if done.returncode != 0:
+                fail(f"{module} refused {name}: {done.stderr}")
+
+        DOWN.add("/main/4")
+        report = wait_for(token, lambda r: station_of(r, 4)["on_air"] == "backup", "no backup address")
+        if {"code": "BACKUP", "severity": "warning", "station": 4} not in report["alarms"]:
+            fail(f"no backup warning: {report['alarms']}")
+        DOWN.add("/backup/4")
+        report = wait_for(token, lambda r: any(a["code"] == "SILENCE" and a["station"] == 4 for a in r["alarms"]),
+                          "no silence alarm")
+        if station_of(report, 4)["mux_input"] != "ok":
+            fail(f"a station in silence no longer feeds the multiplexer: {station_of(report, 4)}")
+        DOWN.clear()
+        wait_for(token, all_on_air, "the main address did not come back")
+        print("stream cut: backup, silence with alarm and back")
+
+        call("DELETE", "/stations/10", token=token)
+        wait_for(token, lambda r: len(r["stations"]) == 9 and r["chain"]["state"] == "running"
+                 and all(item["mux_input"] == "ok" for item in r["stations"]), "the multiplex without station 10")
+        call("POST", "/stations", {"name": "Test Radio 10", "url": f"{base}/main/10"}, token=token)
+        wait_for(token, all_on_air, "station 10 did not come back")
+        print("station removed and added again")
+    finally:
+        service.terminate()
+        try:
+            service.wait(30)
+        except subprocess.TimeoutExpired:
+            service.kill()
+    print("STATIONS=PASS")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,26 @@
+{
+  "stations": [
+    {"id": 1, "name": "RNE Radio Nacional", "label": "RNE Nacional", "genre": 1, "language": 10,
+     "url": "https://rtvelivestream.rtve.es/rtvesec/rne/rne_r1_main.m3u8",
+     "text": "RNE Radio Nacional (laboratory test)"},
+    {"id": 2, "name": "Radio Paradise", "genre": 9, "language": 9,
+     "url": "http://stream.radioparadise.com/aac-128", "backup_url": "http://stream.radioparadise.com/mp3-128"},
+    {"id": 3, "name": "SomaFM Groove Salad", "label": "Groove Salad", "genre": 12, "language": 9,
+     "url": "https://ice1.somafm.com/groovesalad-128-mp3", "backup_url": "https://ice2.somafm.com/groovesalad-128-mp3"},
+    {"id": 4, "name": "SomaFM Indie Pop", "label": "Indie Pop", "genre": 10, "language": 9,
+     "url": "https://ice1.somafm.com/indiepop-128-mp3", "backup_url": "https://ice2.somafm.com/indiepop-128-mp3"},
+    {"id": 5, "name": "FIP", "genre": 15, "language": 15,
+     "url": "https://icecast.radiofrance.fr/fip-midfi.mp3", "backup_url": "https://icecast.radiofrance.fr/fip-lofi.mp3"},
+    {"id": 6, "name": "France Musique", "genre": 14, "language": 15,
+     "url": "https://icecast.radiofrance.fr/francemusique-midfi.mp3",
+     "backup_url": "https://icecast.radiofrance.fr/francemusique-lofi.mp3"},
+    {"id": 7, "name": "Radio Swiss Jazz", "label": "Swiss Jazz", "genre": 24, "language": 9,
+     "url": "https://stream.srg-ssr.ch/m/rsj/mp3_128", "backup_url": "https://stream.srg-ssr.ch/m/rsj/aacp_96"},
+    {"id": 8, "name": "Radio Swiss Classic", "label": "Swiss Classic", "genre": 14, "language": 8,
+     "url": "https://stream.srg-ssr.ch/m/rsc_de/mp3_128", "backup_url": "https://stream.srg-ssr.ch/m/rsc_de/aacp_96"},
+    {"id": 9, "name": "Deutschlandfunk", "genre": 2, "language": 8,
+     "url": "https://st01.sslstream.dlf.de/dlf/01/128/mp3/stream.mp3"},
+    {"id": 10, "name": "KEXP Seattle", "label": "KEXP", "genre": 11, "language": 9,
+     "url": "https://kexp.streamguys1.com/kexp160.aac"}
+  ]
+}

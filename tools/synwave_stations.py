@@ -1,0 +1,805 @@
+#!/usr/bin/env python3
+# =============================================================================
+# SYNWAVE - tools/synwave_stations.py
+# Copyright (C) 2026 JuanenRac (Electro Hobby 3D) <electrohobby3d@gmail.com>
+# GPL-3.0-or-later - see LICENSE
+# =============================================================================
+"""Streaming stations into one DAB+ multiplex.
+
+    python3 synwave_stations.py --config stations.conf
+
+For each station it takes a stream (with a backup address and a fallback file), evens its loudness, meters it, hands it to a
+DAB+ encoder with the title of the stream as dynamic label and the logo as slide, and runs synwave_chain.py with the
+multiplex that follows from the list, which writes ETI and EDI. A small API on the loopback address adds, changes and
+removes stations, gives the levels and the audio of each one, and plays one on the audio output of this computer.
+The encoder is ODR-AudioEnc with ODR-PadEnc (programs of Opendigitalradio that the user installs), or a command of the
+user. Nothing is transmitted: there is no radio output here. See docs/STATIONS.md."""
+from __future__ import annotations
+
+import base64
+import datetime
+import hmac
+import ipaddress
+import json
+import os
+import queue
+import re
+import shlex
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import station_audio as audio  # noqa: E402
+import station_model as model  # noqa: E402
+
+LOGO_MAX = 2 * 1024 * 1024  # bytes of a picture given as logo
+SLIDE_MAX = 50 * 1024  # bytes of a slide of the simple profile
+BODY_MAX = 16 * 1024
+LISTENERS_MAX = 8
+EVENTS_KEPT = 100
+PAD_BYTES = 58
+
+
+class ConfigError(Exception):
+    pass
+
+
+DEFAULTS = {
+    "data_dir": "stations-out", "seed_file": "", "listen": "127.0.0.1:8480", "token_file": "", "statistics_file": "",
+    "encoder": "odr", "encoder_command": "", "audioenc_program": "odr-audioenc", "padenc_program": "odr-padenc",
+    "ffmpeg_program": "ffmpeg", "monitor_program": "aplay", "monitor_device": "default", "mux_program": "synwave-muxd",
+    "chain_program": "", "encoder_port_base": "9001", "ensemble_id": "E5F0", "ensemble_label": "SYNWAVE TEST",
+    "ensemble_short_label": "SYNWAVE", "ecc": "E2", "lto_half_hours": "auto", "eti_tcp_listen": "127.0.0.1:9101",
+    "edi_tcp_listen": "127.0.0.1:9100", "edi_udp": "", "channel": "12B", "retry_s": "10", "probe_s": "30",
+    "stall_s": "8", "dead_air_s": "30",
+}
+
+
+def load_config(path: Path) -> dict:
+    values = dict(DEFAULTS)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise ConfigError(f"cannot read {path}: {error}") from error
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, equals, value = (part.strip() for part in line.partition("="))
+        if not equals or key not in DEFAULTS:
+            raise ConfigError(f"line {number}: unknown key or no value: {key}")
+        values[key] = value
+    folder = path.resolve().parent
+    for key in ("data_dir", "seed_file", "token_file", "statistics_file", "chain_program"):
+        if values[key]:
+            values[key] = str((folder / values[key]).resolve())
+    values["chain_program"] = values["chain_program"] or str(Path(__file__).resolve().parent / "synwave_chain.py")
+    values["token_file"] = values["token_file"] or str(Path(values["data_dir"]) / "api-token")
+    values["statistics_file"] = values["statistics_file"] or str(Path(values["data_dir"]) / "statistics.json")
+    if values["encoder"] not in ("odr", "custom", "none"):
+        raise ConfigError("encoder is odr, custom or none")
+    if values["encoder"] == "custom" and not values["encoder_command"]:
+        raise ConfigError("encoder = custom needs encoder_command")
+    host, _, port = values["listen"].rpartition(":")
+    if host not in ("127.0.0.1", "::1", "localhost") or not port.isdigit():
+        raise ConfigError("listen is a loopback address and a port: the API is for the server of this computer")
+    for key in ("encoder_port_base", "retry_s", "probe_s", "stall_s", "dead_air_s"):
+        if not values[key].isdigit() or int(values[key]) < 1:
+            raise ConfigError(f"{key} is a whole number above 0")
+    return values
+
+
+def now_text() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+class Sink:
+    """A program that takes PCM on its standard input, fed without ever holding up the clock."""
+
+    def __init__(self, command: list, cwd=None):
+        self.command, self.cwd = command, cwd
+        self.queue: queue.Queue = queue.Queue(maxsize=80)  # two seconds
+        self.process = None
+        self.dropped = 0
+        self.starts = 0
+        self.due = 0.0
+        self.closed = False
+        self.error = ""
+
+    def running(self) -> bool:
+        return self.process is not None and self.process.poll() is None
+
+    def supervise(self) -> None:
+        if self.closed or self.running() or time.monotonic() < self.due:
+            return
+        self.due = time.monotonic() + 3.0
+        try:
+            self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE, cwd=self.cwd, stdout=subprocess.DEVNULL)
+        except OSError as error:
+            self.error = str(error)
+            return
+        self.error = ""
+        self.starts += 1
+        while not self.queue.empty():
+            self.queue.get_nowait()
+        threading.Thread(target=self._write, args=(self.process,), daemon=True).start()
+
+    def _write(self, process) -> None:
+        try:
+            while not self.closed and process.poll() is None:
+                try:
+                    chunk = self.queue.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+                process.stdin.write(chunk)
+                process.stdin.flush()
+        except (OSError, ValueError):
+            pass
+
+    def put(self, chunk: bytes) -> None:
+        if not self.running():
+            return
+        try:
+            self.queue.put_nowait(chunk)
+        except queue.Full:
+            self.dropped += 1
+
+    def close(self) -> None:
+        self.closed = True
+        if self.process is not None:
+            try:
+                self.process.kill()
+                self.process.wait(5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+
+class Companion:
+    """A program beside the encoder (the PAD encoder): started again when it ends."""
+
+    def __init__(self, command: list, cwd):
+        self.command, self.cwd = command, cwd
+        self.process = None
+        self.due = 0.0
+
+    def supervise(self) -> None:
+        if (self.process is not None and self.process.poll() is None) or time.monotonic() < self.due:
+            return
+        self.due = time.monotonic() + 3.0
+        try:
+            self.process = subprocess.Popen(self.command, cwd=self.cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        except OSError:
+            self.process = None
+
+    def close(self) -> None:
+        if self.process is not None:
+            try:
+                self.process.kill()
+                self.process.wait(5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        self.process = None
+
+
+def encoder_commands(config: dict, item: dict, run: Path) -> tuple:
+    """(command of the encoder or None, command of the PAD encoder or None) for one station."""
+    port = int(config["encoder_port_base"]) + item["id"]
+    pad = f"synwave{os.getpid()}s{item['id']}"
+    values = {"bitrate": item["bitrate_kbps"], "port": port, "pad_id": pad, "id": item["id"],
+              "dls": str(run / "dls.txt"), "slides": str(run / "slides")}
+    if config["encoder"] == "none":
+        return None, None
+    if config["encoder"] == "custom":
+        return [part.format(**values) for part in shlex.split(config["encoder_command"])], None
+    encoder = [config["audioenc_program"], "-i", "-", "-f", "raw", "-b", str(item["bitrate_kbps"]), "-r", "48000",
+               "-c", "2", "-e", f"tcp://127.0.0.1:{port}", "-p", str(PAD_BYTES), "-P", pad]
+    padder = [config["padenc_program"], "-o", pad, "-t", str(run / "dls.txt"), "-d", str(run / "slides"), "-s", "10"]
+    return encoder, padder
+
+
+def picture_kind(data: bytes) -> str:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
+    return "webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else ""
+
+
+def public_address(url: str) -> bool:
+    """A logo address that a stream names is followed only to the internet, never into this network."""
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return False
+    try:
+        found = socket.getaddrinfo(parts.hostname, parts.port or 80, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError, ValueError):
+        return False
+    return all(ipaddress.ip_address(entry[4][0].split("%")[0]).is_global for entry in found)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def fetch_picture(url: str) -> bytes:
+    if not public_address(url):
+        return b""
+    try:
+        opener = urllib.request.build_opener(_NoRedirect)
+        request = urllib.request.Request(url, headers={"User-Agent": audio.USER_AGENT})
+        with opener.open(request, timeout=10) as response:
+            data = response.read(LOGO_MAX + 1)
+    except Exception:
+        return b""
+    return data if len(data) <= LOGO_MAX and picture_kind(data) else b""
+
+
+def render_slide(ffmpeg: str, source: Path, target: Path) -> bool:
+    """A 320x240 JPEG under 50 kB, the slide every receiver with a screen can show."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.parent.parent / "slide.jpg"
+    frame = "scale=320:240:force_original_aspect_ratio=decrease,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=white"
+    for quality in (4, 8, 15, 25):
+        try:
+            done = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file,pipe",
+                                   "-i", str(source), "-frames:v", "1", "-vf", frame, "-pix_fmt", "yuvj420p",
+                                   "-q:v", str(quality), str(temporary)], timeout=20, capture_output=True)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if done.returncode == 0 and temporary.is_file() and temporary.stat().st_size <= SLIDE_MAX:
+            os.replace(temporary, target)
+            return True
+    return False
+
+
+class Channel:
+    """One enabled station while it runs."""
+
+    def __init__(self, service: "Service", item: dict):
+        self.service, self.item = service, item
+        config = service.config
+        self.run = service.data / "run" / f"station_{item['id']}"
+        (self.run / "slides").mkdir(parents=True, exist_ok=True)
+        sources = [(kind, value) for kind, value in (("main", item["url"]), ("backup", item["backup_url"])) if value]
+        if item["fallback_file"]:
+            sources.append(("file", str(service.data / "media" / item["fallback_file"])))
+        self.selector = audio.Selector(sources, self.decoder, stall_s=float(config["stall_s"]),
+                                       dead_air_s=float(config["dead_air_s"]), retry_s=float(config["retry_s"]),
+                                       probe_s=float(config["probe_s"]))
+        self.meter = audio.Meter()
+        command, padder = encoder_commands(config, item, self.run)
+        self.encoder = None if command is None else Sink(command, cwd=str(self.run))
+        self.padder = None if padder is None else Companion(padder, str(self.run))
+        self.listeners: list = []
+        self.label = None
+        self.logo_url = ""
+        self.on_air = ""
+        self.write_label()
+        threading.Thread(target=service.slides, args=(item["id"],), daemon=True).start()
+
+    def decoder(self, kind: str, spec: str):
+        return audio.Decoder(spec, kind == "file", self.item["loudness"], self.service.config["ffmpeg_program"]).start()
+
+    @property
+    def title(self) -> str:
+        decoder = self.selector.decoder
+        return decoder.title if decoder is not None and self.selector.on_air in ("main", "backup") else ""
+
+    def write_label(self) -> None:
+        """The dynamic label: the title of the stream, else the text of the station, else its name."""
+        label = self.title or self.item["text"] or self.item["name"]
+        label = label.encode("utf-8")[: model.TEXT_MAX].decode("utf-8", "ignore")
+        if label != self.label:
+            temporary = self.run / "dls.tmp"
+            temporary.write_text(label + "\n", encoding="utf-8")
+            try:
+                os.replace(temporary, self.run / "dls.txt")
+            except OSError:
+                return  # being read: written again in a moment
+            self.label = label
+
+    def tick(self) -> bytes:
+        chunk = self.selector.frame()
+        self.meter.add(chunk)
+        if self.encoder is not None:
+            self.encoder.put(chunk)
+        for listener in list(self.listeners):
+            try:
+                listener.put_nowait(chunk)
+            except queue.Full:
+                pass
+        return chunk
+
+    def housekeeping(self) -> None:
+        for program in (self.encoder, self.padder):
+            if program is not None:
+                program.supervise()
+        self.write_label()
+        if self.selector.on_air != self.on_air:
+            self.on_air = self.selector.on_air
+            self.service.event(self.item, self.on_air)
+        decoder = self.selector.decoder
+        url = decoder.logo_url if decoder is not None else ""
+        if url and url != self.logo_url and self.item["logo_from_stream"]:
+            self.logo_url = url
+            threading.Thread(target=self.service.stream_logo, args=(self.item["id"], url), daemon=True).start()
+
+    def alarms(self, mux_state) -> list:
+        found = []
+        if self.on_air == "silence" and (self.selector.failed_round or not self.selector.sources):
+            found.append({"code": "SILENCE", "severity": "critical"})
+        elif self.on_air in ("backup", "file"):
+            found.append({"code": self.on_air.upper(), "severity": "warning"})
+        if self.selector.dead_air:
+            found.append({"code": "DEAD_AIR", "severity": "warning"})
+        if self.encoder is not None and not self.encoder.running():
+            found.append({"code": "ENCODER", "severity": "critical"})
+        elif mux_state in ("stale", "silent") and self.encoder is not None:
+            found.append({"code": "MUX_INPUT", "severity": "warning"})
+        return found
+
+    def close(self) -> None:
+        self.selector.stop()
+        for program in (self.encoder, self.padder):
+            if program is not None:
+                program.close()
+
+
+class Service:
+    def __init__(self, config: dict):
+        self.config = config
+        self.data = Path(config["data_dir"])
+        for name in ("logos", "media", "run", "chain"):
+            (self.data / name).mkdir(parents=True, exist_ok=True)
+        path = self.data / "stations.json"
+        if not path.is_file() and config["seed_file"]:
+            path.write_bytes(Path(config["seed_file"]).read_bytes())
+        self.store = model.Store(path)
+        self.lock = threading.RLock()
+        self.render_lock = threading.Lock()  # rendering a slide must not hold up the clock
+        self.channels: dict = {}
+        self.events: deque = deque(maxlen=EVENTS_KEPT)
+        self.stopping = threading.Event()
+        self.chain = None
+        self.chain_text = ""
+        self.chain_due = 0.0
+        self.monitor_id = None
+        self.monitor = None
+        self.late = 0
+
+    # ------------------------------------------------------------- stations
+
+    def event(self, item: dict, state: str) -> None:
+        self.events.append({"time": now_text(), "station": item["id"], "name": item["name"], "on_air": state})
+        print(f"synwave-stations: station {item['id']} ({item['name']}) now: {state}", file=sys.stderr)
+
+    def apply(self) -> None:
+        """Makes the running channels and the chain follow the stored list."""
+        with self.lock:
+            wanted = {item["id"]: item for item in self.store.stations if item["enabled"]}
+            for ident in list(self.channels):
+                if self.channels[ident].item != wanted.get(ident):
+                    self.channels.pop(ident).close()
+            for ident, item in wanted.items():
+                if ident not in self.channels:
+                    self.channels[ident] = Channel(self, item)
+            if self.monitor_id is not None and self.monitor_id not in self.channels:
+                self.set_monitor(None)
+            self.chain_due = time.monotonic() + 1.0  # one restart for a burst of changes
+
+    def add(self, data: dict) -> dict:
+        with self.lock:
+            entry = self.store.add(data)
+            self.apply()
+            return entry
+
+    def change(self, ident: int, data: dict) -> dict:
+        with self.lock:
+            entry = self.store.change(ident, data)
+            self.apply()
+            return entry
+
+    def remove(self, ident: int) -> None:
+        with self.lock:
+            self.store.remove(ident)
+            for name in (f"{ident}.upload", f"{ident}.stream"):
+                (self.data / "logos" / name).unlink(missing_ok=True)
+            (self.data / "run" / f"station_{ident}" / "slides" / "logo.jpg").unlink(missing_ok=True)
+            self.apply()
+
+    # ---------------------------------------------------------------- logos
+
+    def logo(self, ident: int):
+        """(source "upload" | "stream", file) of the logo of a station; a picture given by hand comes first."""
+        for source in ("upload", "stream"):
+            path = self.data / "logos" / f"{ident}.{source}"
+            if path.is_file():
+                return source, path
+        return "none", None
+
+    def slides(self, ident: int) -> None:
+        with self.render_lock:
+            self._slides(ident)
+
+    def _slides(self, ident: int) -> None:
+        target = self.data / "run" / f"station_{ident}" / "slides" / "logo.jpg"
+        _, path = self.logo(ident)
+        if path is None:
+            target.unlink(missing_ok=True)
+        elif not render_slide(self.config["ffmpeg_program"], path, target):
+            print(f"synwave-stations: the logo of station {ident} cannot be made into a slide", file=sys.stderr)
+
+    def keep_logo(self, ident: int, source: str, data: bytes) -> None:
+        if self.store.find(ident) is None:
+            return  # removed while the picture was on its way
+        (self.data / "logos" / f"{ident}.{source}").write_bytes(data)
+        self.slides(ident)
+
+    def stream_logo(self, ident: int, url: str) -> None:
+        data = fetch_picture(url)
+        if data:
+            self.keep_logo(ident, "stream", data)
+
+    def upload_logo(self, ident: int, data: bytes) -> None:
+        if self.store.find(ident) is None:
+            raise KeyError(ident)
+        if not picture_kind(data):
+            raise model.StationError("logo", "a PNG, JPEG, GIF or WebP picture")
+        self.keep_logo(ident, "upload", data)
+
+    def remove_logo(self, ident: int) -> None:
+        if self.store.find(ident) is None:
+            raise KeyError(ident)
+        (self.data / "logos" / f"{ident}.upload").unlink(missing_ok=True)
+        self.slides(ident)
+
+    # ------------------------------------------------------- listen, monitor
+
+    def set_monitor(self, ident) -> None:
+        with self.lock:
+            if ident is not None and ident not in self.channels:
+                raise KeyError(ident)
+            if self.monitor is not None:
+                self.monitor.close()
+                self.monitor = None
+            self.monitor_id = ident
+            if ident is not None:
+                self.monitor = Sink([self.config["monitor_program"], "-q", "-t", "raw", "-f", "S16_LE", "-r", "48000",
+                                     "-c", "2", "-D", self.config["monitor_device"]])
+                self.monitor.supervise()
+
+    def listen(self, ident: int) -> queue.Queue:
+        with self.lock:
+            channel = self.channels.get(ident)
+            if channel is None:
+                raise KeyError(ident)
+            if sum(len(c.listeners) for c in self.channels.values()) >= LISTENERS_MAX:
+                raise model.StationError("listen", "too many listeners")
+            found: queue.Queue = queue.Queue(maxsize=120)
+            channel.listeners.append(found)
+            return found
+
+    def unlisten(self, ident: int, found) -> None:
+        with self.lock:
+            channel = self.channels.get(ident)
+            if channel is not None and found in channel.listeners:
+                channel.listeners.remove(found)
+
+    # ---------------------------------------------------------------- chain
+
+    def chain_settings(self) -> tuple:
+        config = self.config
+        lto = config["lto_half_hours"]
+        if lto == "auto":
+            lto = str(int(time.localtime().tm_gmtoff // 1800))
+        ensemble = {"id": config["ensemble_id"], "label": config["ensemble_label"], "ecc": config["ecc"],
+                    "short_label": config["ensemble_short_label"], "lto_half_hours": lto}
+        active = [item for item in self.store.stations if item["enabled"]]
+        multiplex = model.multiplex_text(ensemble, active)
+        lines = ["multiplex_file = multiplex.conf", f"mux_program = {config['mux_program']}", "data_dir = .",
+                 f"statistics_file = {config['statistics_file']}", "mux.eti_file = out.eti", "mux.edi_file = out.edi"]
+        lines += [f"source.{item['id']} = tcp:127.0.0.1:{int(config['encoder_port_base']) + item['id']}" for item in active]
+        for key in ("eti_tcp_listen", "edi_tcp_listen"):
+            if config[key]:
+                lines.append(f"mux.{key} = {config[key]}")
+        if config["edi_udp"]:
+            address, _, port = config["edi_udp"].rpartition(":")
+            lines += ["mux.udp_enabled = true", f"mux.udp_address = {address}", f"mux.udp_port = {port}"]
+        return multiplex, "\n".join(lines) + "\n", bool(active)
+
+    def supervise_chain(self) -> None:
+        if time.monotonic() < self.chain_due:
+            return
+        with self.lock:
+            multiplex, settings, active = self.chain_settings()
+        wanted = multiplex + settings if active else ""
+        running = self.chain is not None and self.chain.poll() is None
+        if wanted == self.chain_text and (running or not wanted):
+            return
+        self.stop_chain()
+        self.chain_text = wanted
+        self.chain_due = time.monotonic() + 3.0
+        if not wanted:
+            return
+        folder = self.data / "chain"
+        (folder / "multiplex.conf").write_text(multiplex, encoding="utf-8")
+        (folder / "chain.conf").write_text(settings, encoding="utf-8")
+        program = self.config["chain_program"]
+        command = [sys.executable, program] if program.endswith(".py") else [program]
+        try:
+            self.chain = subprocess.Popen(command + ["--config", str(folder / "chain.conf")])
+        except OSError as error:
+            print(f"synwave-stations: cannot start the chain: {error}", file=sys.stderr)
+
+    def stop_chain(self) -> None:
+        if self.chain is not None and self.chain.poll() is None:
+            self.chain.terminate()
+            try:
+                self.chain.wait(15)
+            except subprocess.TimeoutExpired:
+                self.chain.kill()
+        self.chain = None
+
+    def mux_report(self) -> dict:
+        try:
+            value = json.loads(Path(self.config["statistics_file"]).read_text(encoding="utf-8"))
+            written = datetime.datetime.fromisoformat(value["timestamp"])
+            if (datetime.datetime.now(datetime.timezone.utc) - written).total_seconds() > 10:
+                return {}
+            return value
+        except (OSError, ValueError, KeyError, TypeError):
+            return {}
+
+    # --------------------------------------------------------------- status
+
+    def status(self) -> dict:
+        report = self.mux_report()
+        mux = report.get("mux") or {}
+        inputs = {entry.get("subchannel"): entry.get("state") for entry in mux.get("inputs", [])}
+        with self.lock:
+            stations = []
+            alarms = []
+            for item in self.store.stations:
+                channel = self.channels.get(item["id"])
+                entry = {**item, "logo": self.logo(item["id"])[0], "on_air": "off", "title": "", "label_on_air": "",
+                         "levels": None, "mux_input": None, "switches": 0, "stream_name": "", "stream_genre": "",
+                         "alarms": []}
+                if channel is not None:
+                    decoder = channel.selector.decoder
+                    headers = decoder.headers if decoder is not None else {}
+                    entry.update(on_air=channel.selector.on_air, title=channel.title, label_on_air=channel.label or "",
+                                 levels=channel.meter.levels(), mux_input=inputs.get(item["id"]),
+                                 switches=channel.selector.switches, stream_name=headers.get("icy-name", ""),
+                                 stream_genre=headers.get("icy-genre", ""), alarms=channel.alarms(inputs.get(item["id"])))
+                    alarms += [{**alarm, "station": item["id"]} for alarm in entry["alarms"]]
+                stations.append(entry)
+            if self.channels and report.get("state") not in ("running", "starting"):
+                alarms.append({"code": "CHAIN", "severity": "critical", "station": None})
+            return {"service": "synwave-stations", "timestamp": now_text(),
+                    # Software on this computer with real audio; there is no radio output.
+                    "on_air_rf": False, "channel": self.config["channel"], "encoder": self.config["encoder"],
+                    "ensemble": {"id": self.config["ensemble_id"], "label": self.config["ensemble_label"]},
+                    "capacity": {"used": model.capacity(self.store.stations), "total": model.CAPACITY_UNITS},
+                    "monitor": self.monitor_id,
+                    "chain": {"state": report.get("state"), "frames": mux.get("frames"), "alarms": mux.get("alarms")},
+                    "alarms": alarms, "events": list(self.events)[-20:], "stations": stations}
+
+    # ------------------------------------------------------------------ run
+
+    def clock(self) -> None:
+        """One 24 ms frame of every station at its time."""
+        due = time.monotonic()
+        while not self.stopping.is_set():
+            wait = due - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            elif wait < -0.5:  # the computer stood still: not made up in a burst
+                due = time.monotonic()
+                self.late += 1
+            due += audio.FRAME_S
+            with self.lock:
+                for ident, channel in self.channels.items():
+                    chunk = channel.tick()
+                    if ident == self.monitor_id and self.monitor is not None:
+                        self.monitor.put(chunk)
+
+    def housekeeping(self) -> None:
+        with self.lock:
+            for channel in self.channels.values():
+                channel.housekeeping()
+            if self.monitor is not None:
+                self.monitor.supervise()
+        self.supervise_chain()
+
+    def stop(self) -> None:
+        self.stopping.set()
+        with self.lock:
+            self.set_monitor(None)
+            for channel in self.channels.values():
+                channel.close()
+            self.channels.clear()
+        self.stop_chain()
+
+
+def api_token(path: Path) -> str:
+    """Made once; readable by its owner and its group, so that the server of this computer can be let in."""
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # The key of the loopback API has to be in a file for the server to read it; made with its mode, not changed after.
+        key = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=")
+        handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+        try:
+            os.write(handle, key + b"\n")
+        finally:
+            os.close(handle)
+    token = path.read_text(encoding="ascii").strip()
+    if len(token) < 16:
+        raise ConfigError(f"{path}: the token is too short")
+    return token
+
+
+def handler_of(service: Service, token: str):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        server_version = "synwave-stations"
+        timeout = 30
+
+        def log_message(self, *args) -> None:
+            pass
+
+        def answer(self, status: int, value=None, data: bytes = None, kind: str = "application/json") -> None:
+            body = data if data is not None else json.dumps(value).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            if status >= 400:
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()
+            self.wfile.write(body)
+
+        def body(self, limit: int) -> bytes:
+            length = self.headers.get("Content-Length", "0")
+            if not length.isdigit() or int(length) > limit:
+                raise model.StationError("body", f"at most {limit} bytes")
+            return self.rfile.read(int(length))
+
+        def json_body(self) -> dict:
+            try:
+                value = json.loads(self.body(BODY_MAX) or b"{}")
+            except (ValueError, RecursionError) as error:
+                raise model.StationError("body", "not JSON") from error
+            if not isinstance(value, dict):
+                raise model.StationError("body", "an object")
+            return value
+
+        def listen(self, ident: int) -> None:
+            found = service.listen(ident)
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("X-Audio-Format", "s16le; rate=48000; channels=2")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.close_connection = True
+                self.end_headers()
+                while not service.stopping.is_set():
+                    piece = [found.get(timeout=10)]
+                    while len(piece) < 8:
+                        piece.append(found.get(timeout=10))
+                    self.wfile.write(b"".join(piece))
+                    self.wfile.flush()
+            except (OSError, queue.Empty):
+                pass
+            finally:
+                service.unlisten(ident, found)
+
+        def route(self, method: str) -> None:
+            given = self.headers.get("Authorization", "")
+            if not hmac.compare_digest(given.encode("latin-1", "replace"), f"Bearer {token}".encode()):
+                return self.answer(401, {"error": "UNAUTHENTICATED"})
+            path = urlsplit(self.path).path
+            match = re.fullmatch(r"/stations/([0-9]{1,2})(/logo)?", path)
+            try:
+                if method == "GET" and path == "/status":
+                    return self.answer(200, service.status())
+                if method == "POST" and path == "/stations":
+                    return self.answer(201, service.add(self.json_body()))
+                if method == "POST" and path == "/monitor":
+                    ident = self.json_body().get("station")
+                    if ident is not None and (isinstance(ident, bool) or not isinstance(ident, int)):
+                        raise model.StationError("station", "a number or null")
+                    service.set_monitor(ident)
+                    return self.answer(200, {"monitor": ident})
+                listen = re.fullmatch(r"/listen/([0-9]{1,2})", path)
+                if method == "GET" and listen:
+                    return self.listen(int(listen.group(1)))
+                if match and match.group(2):
+                    ident = int(match.group(1))
+                    if method == "PUT":
+                        service.upload_logo(ident, self.body(LOGO_MAX))
+                        return self.answer(200, {"logo": "upload"})
+                    if method == "DELETE":
+                        service.remove_logo(ident)
+                        return self.answer(200, {"logo": service.logo(ident)[0]})
+                    source, file = service.logo(ident)
+                    if method == "GET" and file is not None:
+                        data = file.read_bytes()
+                        kind = picture_kind(data).replace("jpg", "jpeg")
+                        return self.answer(200, data=data, kind=f"image/{kind}")
+                elif match:
+                    ident = int(match.group(1))
+                    if method == "PUT":
+                        return self.answer(200, service.change(ident, self.json_body()))
+                    if method == "DELETE":
+                        service.remove(ident)
+                        return self.answer(200, {"removed": ident})
+                return self.answer(404, {"error": "NOT_FOUND"})
+            except model.StationError as error:
+                return self.answer(400, {"error": "INVALID", "field": error.field, "message": str(error)})
+            except KeyError:
+                return self.answer(404, {"error": "NOT_FOUND"})
+            except OSError as error:
+                print(f"synwave-stations: {method} {path}: {error}", file=sys.stderr)
+                return None
+
+        def do_GET(self) -> None:
+            self.route("GET")
+
+        def do_POST(self) -> None:
+            self.route("POST")
+
+        def do_PUT(self) -> None:
+            self.route("PUT")
+
+        def do_DELETE(self) -> None:
+            self.route("DELETE")
+
+    return Handler
+
+
+def main(arguments: list) -> int:
+    if len(arguments) != 2 or arguments[0] != "--config":
+        print("usage: synwave_stations.py --config FILE", file=sys.stderr)
+        return 2
+    try:
+        config = load_config(Path(arguments[1]))
+        service = Service(config)
+        token = api_token(Path(config["token_file"]))
+        host, _, port = config["listen"].rpartition(":")
+        server = ThreadingHTTPServer((host, int(port)), handler_of(service, token))
+    except (ConfigError, model.StationError, OSError, ValueError) as error:
+        print(f"synwave-stations: {error}", file=sys.stderr)
+        return 1
+    server.daemon_threads = True
+    for number in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(number, lambda *_: service.stopping.set())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    service.apply()
+    clock = threading.Thread(target=service.clock, daemon=True)
+    clock.start()
+    try:
+        while not service.stopping.wait(0.25):
+            service.housekeeping()
+    finally:
+        service.stop()
+        server.shutdown()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
