@@ -45,7 +45,7 @@ GPL-3.0-or-later - see LICENSE
 | 技术栈 | C++20 |
 | 目标环境 | 计算模块上的 Linux |
 | 许可证 | GPL-3.0-or-later |
-| 测试 | 33 (`ctest`) |
+| 测试 | 34 (`ctest`) |
 
 ## 📡 项目简介
 
