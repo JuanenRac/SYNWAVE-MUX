@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+- Test of the stations: the number of a stand-in stream is read as a number before it goes into a response header.
+
 - Streaming stations: the alarms name the source that plays at that moment; just after a change of source the report could lack the backup or fallback warning.
 ### Added
 
