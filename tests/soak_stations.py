@@ -269,7 +269,8 @@ class Eti(threading.Thread):
                             self.first = now
                         last = now
                         self.bytes += len(piece)
-                self.closed += 1
+                if not self.stopped:  # closed by the service, not by the end of this test
+                    self.closed += 1
             except OSError:
                 time.sleep(0.5)
 
