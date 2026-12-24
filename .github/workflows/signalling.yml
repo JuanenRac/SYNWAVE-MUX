@@ -78,6 +78,10 @@ jobs:
             echo "== FIG $name as etisnoop prints it"
             grep -m1 -A24 "FIG: $name\$" "$work/out.txt" || echo "not printed"
           done
+          # Two things the comparison cannot take as printed: for a packet component (TMId 3) etisnoop shows bits of
+          # the SCId as a sub-channel, and it names the other identifiers of a linkage list by their kind. The first
+          # line is dropped and the RDS identifiers are compared as the values they are.
+          sed -e '/Mode: MSC Packet/{n;/SubChannel ID/d}' -e 's/RDS PI: 0x/DAB SId: 0x/' "$work/out.txt" > "$work/compare.txt"
           echo "== comparison"
-          python signalling-deps/tools/tools/inspect_compare.py "$work/out.json" "$work/out.txt" || status=1
+          python signalling-deps/tools/tools/inspect_compare.py "$work/out.json" "$work/compare.txt" || status=1
           exit $status

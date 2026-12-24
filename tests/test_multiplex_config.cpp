@@ -40,7 +40,7 @@ int main() {
     CHECK(refused("[other]", "line 1: unknown section"));
     CHECK(refused("[subchannel 64]", "line 1: a sub-channel needs an id from 0 to 63"));
     CHECK(refused("[subchannel -1]", "line 1: a sub-channel needs an id from 0 to 63"));
-    CHECK(refused("[service 0]", "line 1: a service needs a hexadecimal id from 1 to FFFF"));
+    CHECK(refused("[service 0]", "line 1: a service needs a hexadecimal id from 1 to FFFFFFFF"));
     CHECK(refused("[ensemble]\nid = 1\nid = 2", "line 3: repeated key"));
     CHECK(refused("[ensemble]\ncolour = red", "line 2: unknown key colour"));
     CHECK(refused("[ensemble]\nid", "line 2: expected key = value"));
