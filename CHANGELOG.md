@@ -4,6 +4,24 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Streaming stations: the addresses of the streams are not trusted. Redirections, playlist entries, HLS segments and logos are followed only with http or https and to the internet; the new setting `private_networks` names the networks of your own that are allowed, and a refused station raises the alarm `BLOCKED`. ffmpeg goes through a proxy of the service that applies the same rule (`docs/STATIONS.md`).
+- Titles of Ogg streams (Vorbis and Opus comments) and of old `ICY 200 OK` servers as dynamic label.
+- Long run of ten stations with failing sources on arm64 (workflow `Soak`, `tests/soak_stations.py`): every station comes back, the multiplex goes out without a hole, and CPU time and memory are reported. Simulated sources, no radio; not tried on a CM5.
+
+### Changed
+
+- Streaming stations: the wait before a failed source is tried again doubles (`retry_s` 2 up to `retry_max_s` 120 seconds; `probe_s` up to `probe_max_s`) instead of staying fixed; a playlist gives its next entry at each new try.
+- Streaming stations: the clock of a live stream is followed by leaving out or repeating single samples.
+- Streaming stations: `sbr` of a station is given to the encoder only above 48 kbit/s; at 48 or less the encoder chooses and keeps parametric stereo.
+
+### Fixed
+
+- Titles in Windows 1252 or UTF-8 encoded twice, with HTML character references or with `';` inside; characters the label of DAB cannot hold are made plain or left out, and a label never starts with `#`.
+- Logos with a transparent background are laid on white; a very large picture is refused; a logo address that redirects is followed, and one that failed is tried again.
+- An encoder that stops taking audio is started again, and an error of one station no longer stops the audio of the others.
+
 ## [0.0.5] - Create and edit DAB multiplexes with level meters
 
 ### Multiplex editor of the streaming stations (`docs/STATIONS.md`)

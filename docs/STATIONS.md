@@ -6,13 +6,42 @@ with a receiver.
 
 For each station it:
 
-- takes a stream (Icecast or Shoutcast, a playlist or HLS), a backup address and a fallback file, and plays silence with
-  an alarm when nothing sounds; the first address is taken back once it sounds again;
+- takes a stream (Icecast or Shoutcast, MP3, AAC or Ogg, a `.pls` or `.m3u` playlist or HLS), a backup address and a
+  fallback file, and plays silence with an alarm when nothing sounds; the first address is taken back once it sounds
+  again;
 - evens the loudness towards -23 LUFS (EBU R 128), which can be switched off for each station;
 - measures peak and RMS of both channels;
 - encodes DAB+ with **ODR-AudioEnc** and **ODR-PadEnc** (programs of Opendigitalradio, installed from the Debian
   archive and not part of this repository), or with a command of your own (`encoder = custom`);
 - sends the title of the stream as dynamic label (else the text of the station) and its logo as a slide.
+
+## Addresses of the streams
+
+The address of a station, and everything a server answers with (redirections, the entries of a playlist, the segments of
+HLS, the logo), is not trusted. Only `http` and `https` are followed, never a file, and only to addresses of the
+internet: a server of your own network or of this computer has to be named in `private_networks`, else the station stays
+silent with the alarm `BLOCKED`. The name is resolved once and the connection goes to the address that was checked.
+ffmpeg, which reads HLS and odd servers, goes through a small proxy of the service on the loopback address that applies
+the same rule.
+
+## When a source fails
+
+- The next source is taken at once (backup, then fallback file). When none sounds, silence goes out and all of them are
+  tried again after `retry_s`; the wait doubles up to `retry_max_s`, and starts again after ten seconds of audio.
+- While another source plays, the first one is tried beside it after `probe_s`, doubling up to `probe_max_s`.
+- A playlist with several entries gives the next one at each new try.
+- A live stream runs on the clock of its server. The audio that waits is held near the level it had at the start by
+  leaving out or repeating one sample of a 24 ms block now and then (under 0.1 %). HLS and files are read at the pace of
+  the output and need none of this.
+- An encoder that takes no audio for ten seconds is started again.
+
+## Titles and logos
+
+Titles come from ICY metadata (UTF-8, ISO Latin 1 or Windows 1252) or from the comments of an Ogg stream. The label on
+air uses the EBU Latin set of DAB: a character outside it loses its accent or takes a plain form, else it is left out,
+and a title written mostly in another script gives way to the text of the station. It has at most 128 characters; the
+title in the status stays as it came. A logo is laid on white and sent as a JPEG of 320x240 under 50 kB; one that did
+not arrive is asked for again after five minutes.
 
 ## Install
 
@@ -35,6 +64,10 @@ not transmit them.
 | `ensemble_id`, `ecc` | E5F0, E2 | laboratory identifiers of Spain; a real multiplex uses the ones it was given |
 | `lto_half_hours` | auto | local time offset from UTC |
 | `encoder`, `encoder_command` | odr | `odr`, `custom` or `none`; a command of your own takes `{bitrate}`, `{port}`, `{id}`, `{dls}`, `{slides}`, `{sbr}` (1 or 0) |
+| `private_networks` | (none) | addresses or networks outside the internet that streams may come from, such as `192.168.1.0/24, 127.0.0.1` |
+| `retry_s`, `retry_max_s` | 2, 120 | seconds before the sources are tried again, doubling up to the maximum |
+| `probe_s`, `probe_max_s` | 30, 300 | the same for the first address while another source plays |
+| `stall_s`, `dead_air_s` | 8, 30 | seconds without data, or of silence, before a source is left |
 | `monitor_device` | default | audio output that plays the station chosen to be heard |
 | `eti_tcp_listen`, `edi_tcp_listen` | 127.0.0.1:9101, 9100 | live ETI(NI) and EDI for programs that connect |
 | `edi_udp` | (off) | `address:port` to send EDI over UDP |
@@ -83,12 +116,19 @@ are applied at once; a saved multiplex is a copy and changes only when it is sav
 chooses from the bit rate. For the stereo sound of these stations it uses SBR with parametric stereo (HE-AAC v2) up to
 48 kbit/s, SBR (HE-AAC) from 56 to 80 kbit/s, and AAC LC from 88 kbit/s.
 
-`sbr` set to `true` gives ODR-AudioEnc its `--sbr` option: SBR without parametric stereo at every bit rate. So it changes
-nothing from 56 to 80 kbit/s, it replaces AAC LC from 88 kbit/s, and **up to 48 kbit/s it turns parametric stereo off**,
-which can sound worse. It has not been tried with a receiver.
+`sbr` set to `true` gives ODR-AudioEnc its `--sbr` option, SBR without parametric stereo, **only above 48 kbit/s**: it
+changes nothing from 56 to 80 kbit/s and replaces AAC LC from 88 kbit/s. At 48 kbit/s or less nothing is said to the
+encoder, which keeps SBR with parametric stereo. It has not been tried with a receiver.
 
-A command of your own gets the choice in `{sbr}` (1 or 0) and must act on it. `GET /status` says `sbr_available: true`
+A command of your own gets the choice in `{sbr}` (1, or 0 when it is off or the bit rate is 48 or less) and must act on
+it. `GET /status` says `sbr_available: true`
 with `encoder = odr`, or with a command that has `{sbr}`; else the value is stored and not used.
 
 Alarms: `BACKUP`, `FILE` (another source is playing), `SILENCE` (nothing sounds), `DEAD_AIR` (the source sends silence),
-`ENCODER`, `MUX_INPUT` and `CHAIN`.
+`ENCODER`, `MUX_INPUT`, `CHAIN` and `BLOCKED` (the address is not allowed).
+
+## Long run
+
+The workflow `Soak` runs ten synthetic stations on Debian trixie on arm64 with sources that drop, answer errors, stall,
+send silence and drift, and writes the CPU time and the memory of all the programs in its summary (`tests/soak_stations.py`;
+the length is chosen when it is started by hand). The figures are those of the runner, not of a CM5.

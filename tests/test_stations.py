@@ -9,8 +9,10 @@ sources with stand-in decoders on a clock of the test, the meter, the stream met
 from __future__ import annotations
 
 import array
+import http.client
 import io
 import json
+import socketserver
 import sys
 import tempfile
 import threading
@@ -25,6 +27,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import station_audio as audio  # noqa: E402
 import station_model as model  # noqa: E402
+import station_net as net  # noqa: E402
+import station_text as words  # noqa: E402
 import synwave_stations as stations  # noqa: E402
 
 LOUD = array.array("h", [8000, -4000] * (audio.CHUNK // 4)).tobytes()
@@ -319,6 +323,215 @@ class Parts(unittest.TestCase):
             self.assertFalse(stations.public_address(url), url)
         self.assertEqual(stations.picture_kind(b"\x89PNG\r\n\x1a\n...."), "png")
         self.assertEqual(stations.picture_kind(b"#EXTM3U"), "")
+
+
+class Server(socketserver.ThreadingTCPServer):
+    """A stream server of the test on the loopback address: each path has its answer."""
+
+    daemon_threads = True
+
+    def __init__(self, answers: dict):
+        class Handler(socketserver.BaseRequestHandler):
+            def handle(handler):
+                request = handler.request.recv(4096).decode("latin-1")
+                path = request.split(" ")[1] if " " in request else ""
+                handler.server.seen.append(path)
+                handler.request.sendall(answers.get(path, b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"))
+
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.seen: list = []
+        self.base = f"http://127.0.0.1:{self.server_address[1]}"
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+
+def ok(body: bytes, kind: str = "audio/mpeg") -> bytes:
+    return f"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body
+
+
+def moved(target: str) -> bytes:
+    return f"HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\n\r\n".encode()
+
+
+class Network(unittest.TestCase):
+    OPEN = net.Policy(["127.0.0.1"])
+
+    def serve(self, answers):
+        server = Server(answers)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server
+
+    def test_only_the_internet_and_the_named_networks_are_reached(self):
+        closed = net.Policy()
+        for address in ("127.0.0.1", "10.1.2.3", "192.168.1.1", "172.20.0.1", "169.254.169.254", "0.0.0.0", "::1",
+                        "fe80::1", "fd00::1", "::ffff:127.0.0.1", "100.64.0.1", "224.0.0.1"):
+            self.assertFalse(closed.permits(address), address)
+        self.assertTrue(closed.permits("93.184.216.34"))
+        mine = net.Policy.parse("192.168.1.0/24, 10.0.0.5")
+        self.assertEqual([mine.permits(a) for a in ("192.168.1.9", "192.168.2.9", "10.0.0.5", "10.0.0.6")],
+                         [True, False, True, False])
+        with self.assertRaises(net.Blocked):
+            closed.resolve("localhost", 80)
+        for address in ("file:///etc/passwd", "ftp://example.org/a", "concat:a|b", "http://"):
+            with self.assertRaises(net.Blocked, msg=address):
+                net.split(address)
+
+    def test_a_redirection_is_followed_and_checked_like_the_first_address(self):
+        server = self.serve({"/a": moved("/b"), "/b": ok(b"sound"), "/file": moved("file:///etc/passwd"),
+                             "/inside": moved("http://127.0.0.2:9/secret"), "/round": moved("/round")})
+        with net.open_url(server.base + "/a", self.OPEN, {}) as response:
+            self.assertEqual((response.read(), response.url), (b"sound", server.base + "/b"))
+        for path, refusal in (("/file", net.Blocked), ("/inside", net.Blocked), ("/round", net.HttpStatus),
+                              ("/none", net.HttpStatus)):
+            with self.assertRaises(refusal, msg=path):
+                net.open_url(server.base + path, self.OPEN, {})
+        with self.assertRaises(net.Blocked):
+            net.open_url(server.base + "/a", net.Policy(), {})
+
+    def test_an_old_shoutcast_server_is_understood(self):
+        server = self.serve({"/": b"ICY 200 OK\r\nicy-metaint: 8000\r\nContent-Type: audio/mpeg\r\n\r\nabc"})
+        with net.open_url(server.base + "/", self.OPEN, {}) as response:
+            self.assertEqual((response.headers["icy-metaint"], response.read()), ("8000", b"abc"))
+
+    def test_the_proxy_of_ffmpeg_applies_the_same_rule(self):
+        server = self.serve({"/a?x=1": ok(b"segment")})
+        refused: list = []
+        for policy, expected in ((self.OPEN, 200), (net.Policy(), 403)):
+            proxy = net.Proxy(policy, refused.append)
+            self.addCleanup(proxy.close)
+            link = http.client.HTTPConnection("127.0.0.1", proxy.server_address[1], timeout=10)
+            link.request("GET", server.base + "/a?x=1")
+            answer = link.getresponse()
+            self.assertEqual(answer.status, expected)
+            answer.read()
+            link.close()
+            tunnel = http.client.HTTPConnection("127.0.0.1", proxy.server_address[1], timeout=10)
+            tunnel.set_tunnel("127.0.0.1", server.server_address[1])
+            if expected == 200:
+                tunnel.request("GET", "/a?x=1")
+                self.assertEqual(tunnel.getresponse().read(), b"segment")
+            else:
+                with self.assertRaises(OSError):
+                    tunnel.request("GET", "/a?x=1")
+            tunnel.close()
+        self.assertEqual((len(refused), server.seen), (2, ["/a?x=1", "/a?x=1"]))
+
+    def test_each_try_takes_the_next_address_of_a_playlist(self):
+        server = self.serve({"/list.pls": ok(b"[playlist]\nFile1=/dead\nFile2=/alive\n", "audio/x-scpls"),
+                             "/alive": ok(b"sound"), "/inside.m3u": ok(b"#EXTM3U\nhttp://127.0.0.2:9/x\n", "audio/x-mpegurl")})
+        first = audio.Decoder(server.base + "/list.pls", False, False, policy=self.OPEN, entry=0)
+        with self.assertRaises(net.HttpStatus):
+            first._open()
+        second = audio.Decoder(server.base + "/list.pls", False, False, policy=self.OPEN, entry=1)
+        address, response = second._open()
+        response.close()
+        self.assertEqual(address, server.base + "/alive")
+        with self.assertRaises(net.Blocked):
+            audio.Decoder(server.base + "/inside.m3u", False, False, policy=self.OPEN)._open()
+
+    def test_a_refused_address_is_marked_and_no_program_is_started(self):
+        decoder = audio.Decoder("http://127.0.0.1:1/a", False, False, ffmpeg="no-such-program")
+        decoder._run()
+        self.assertEqual((decoder.blocked, decoder.ended, decoder.process), (True, True, None))
+
+
+class Text(unittest.TestCase):
+    def test_titles_in_any_character_set_become_a_label_a_receiver_can_show(self):
+        cases = ((b"Caf\xc3\xa9 - Ni\xc3\xb1a", "Café - Niña"), (b"Caf\xe9 \x93Uno\x94 \x96 Dos", 'Café "Uno" - Dos'),
+                 (b"Caf\xc3\x83\xc2\xa9", "Café"), (b"\xef\xbb\xbfAC&amp;DC\x00\r\n - T.N.T.", "AC&DC - T.N.T."),
+                 ("Дима Билан".encode(), ""), ("宇多田ヒカル - First Love".encode(), "- First Love"), (b" - ", ""),
+                 ("DJ 🎵 Set".encode(), "DJ Set"), (b"##### parameters { x", "parameters ( x"))
+        for raw, label in cases:
+            self.assertEqual(words.dab_label(words.stream_text(raw)), label, raw)
+        long = words.dab_label("palabra " * 40)
+        self.assertLessEqual(len(long), 128)
+        self.assertTrue(long.endswith("palabra"))
+        self.assertTrue(all(c in words.EBU_LATIN for c in long))
+        self.assertEqual(audio.icy_block(b"StreamTitle='Guns N';' Roses';StreamUrl='';")["title"], "Guns N';' Roses")
+
+    def test_the_title_of_an_ogg_stream(self):
+        def page(flags, segments, body):
+            return b"OggS\0" + bytes([flags]) + bytes(20) + bytes([len(segments)]) + bytes(segments) + body
+
+        def comments(*entries):
+            packet = b"OpusTags" + (3).to_bytes(4, "little") + b"enc" + len(entries).to_bytes(4, "little")
+            return packet + b"".join(len(e).to_bytes(4, "little") + e for e in entries)
+
+        packet = comments(b"ARTIST=Bj\xc3\xb6rk", b"title=" + b"x" * 300)
+        stream = b"junk" + page(0, [255], packet[:255]) + page(1, [len(packet) - 255], packet[255:])
+        found: list = []
+        reader = words.OggTitles(found.append)
+        for at in range(0, len(stream), 7):
+            reader.feed(stream[at:at + 7])
+        self.assertEqual(found, ["Björk - " + "x" * 256])
+        reader.feed(page(0, [8], b"notatags") + b"OggS" + b"\xff" * 40)
+
+
+class LongRunning(unittest.TestCase):
+    def test_a_source_that_keeps_failing_is_asked_for_less_often(self):
+        now, opened = [0.0], []
+
+        def make(kind, spec):
+            decoder = FakeDecoder(lambda: now[0], kind)
+            decoder.ended = True
+            opened.append(now[0])
+            return decoder
+
+        selector = audio.Selector([("main", "m")], make, lambda: now[0], retry_s=2, retry_max_s=16, jitter=lambda: 1.0)
+        while now[0] < 80:
+            now[0] += audio.FRAME_S
+            selector.frame()
+        gaps = [round(b - a) for a, b in zip(opened, opened[1:], strict=False)]
+        self.assertEqual(gaps[:5], [2, 4, 8, 16, 16])
+
+    def test_ten_seconds_of_audio_start_the_wait_again(self):
+        now = [0.0]
+        selector = audio.Selector([("main", "m")], lambda k, s: FakeDecoder(lambda: now[0], k), lambda: now[0], retry_s=2)
+        selector.rounds = 5
+        for _ in range(int(14 / audio.FRAME_S)):
+            now[0] += audio.FRAME_S
+            selector.frame()
+            selector.decoder.feed(audio.FRAME_S)
+            selector.decoder.data = max(selector.decoder.data, audio.SECOND * 3)
+        self.assertEqual(selector.rounds, 0)
+
+    def test_the_clock_of_a_live_stream_is_followed(self):
+        for rate in (1.0005, 0.9995):
+            decoder = audio.Decoder("x", False, False)
+            decoder.drift = audio.Drift()
+            decoder.buffer = bytearray(audio.SECOND * 3)
+            owed = 0.0
+            for _ in range(int(3600 / audio.FRAME_S)):
+                owed += audio.CHUNK * rate / 4
+                decoder.buffer += bytes(int(owed) * 4)
+                owed -= int(owed)
+                self.assertEqual(len(decoder.take()), audio.CHUNK)
+            waiting = decoder.buffered() / audio.SECOND
+            # One hour at 500 ppm is 1.8 s: without the correction the buffer would hold 4.8 s or 1.2 s.
+            self.assertAlmostEqual(waiting, 3.0, delta=1.0, msg=rate)
+            self.assertGreater(decoder.drift.dropped if rate > 1 else decoder.drift.added, 1000)
+
+    def test_a_frame_is_taken_out_or_repeated_where_the_sound_is_quietest(self):
+        piece = array.array("h", [500, 500, 0, 1, 300, 300]).tobytes()
+        self.assertEqual(array.array("h", audio.stretch(piece, -1)).tolist(), [500, 500, 300, 300])
+        self.assertEqual(array.array("h", audio.stretch(piece, 1)).tolist(), [500, 500, 0, 1, 0, 1, 300, 300])
+
+    def test_sbr_is_not_asked_for_at_48_kbit_or_less(self):
+        config = dict(stations.DEFAULTS)
+        for bitrate, asked in ((32, False), (48, False), (56, True), (96, True)):
+            item = model.station({"name": "One", "url": "http://radio.example/a", "sbr": True, "bitrate_kbps": bitrate}, 1)
+            self.assertEqual("--sbr" in stations.encoder_commands(config, item, Path("run"))[0], asked, bitrate)
+            custom = dict(config, encoder="custom", encoder_command="mine --sbr={sbr}")
+            self.assertEqual(stations.encoder_commands(custom, item, Path("run"))[0], ["mine", f"--sbr={int(asked)}"])
+
+    def test_private_networks_of_the_settings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "stations.conf"
+            path.write_text("private_networks = 192.168.1.0/24, 10.0.0.1\n", encoding="utf-8")
+            self.assertIn("10.0.0.1", stations.load_config(path)["private_networks"])
+            path.write_text("private_networks = lan\n", encoding="utf-8")
+            with self.assertRaises(stations.ConfigError):
+                stations.load_config(path)
 
 
 class Api(unittest.TestCase):
