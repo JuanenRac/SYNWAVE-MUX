@@ -120,3 +120,28 @@ The super frames that SYNWAVE-ENCODER makes by itself carry silent audio, so a p
 ## Stop, supervision and state
 
 SIGINT or SIGTERM stops the service after the frame in hand; output files stay complete. The status file is one line of JSON, replaced in one step, so another program can read it at any moment. Example systemd units are next to the example settings in `docs/examples`.
+
+## FM signal engine (simulation)
+
+`synwave-signal-fm` turns a WAV file into blocks of 5 ms of FM composite. The blocks go through the shared memory area to a **simulated** FPGA on a virtual clock, and what that model would emit is written to a file. Nothing is transmitted, no device is driven and nothing here arms or sets RF.
+
+```sh
+build/synwave-signal-fm --config docs/examples/signal_fm.conf --check
+build/synwave-signal-fm --config docs/examples/signal_fm.conf --input programme.wav --output blocks.swfb
+```
+
+The input is RIFF/WAVE, one or two channels, PCM of 16, 24 or 32 bits or float of 32 bits, 8 to 192 kHz, at most 256 MiB. `--seconds N` sets the length; with `loop = true` the file starts again until then. The last line of output starts with `simulated=1` and counts blocks, late and empty events, restarts, samples that reached the ceiling, the largest deviation and the trim of the resampler.
+
+| Stage | What it does |
+|---|---|
+| Asynchronous resampler (`async_resampler.hpp`) | Source rate to 48 kHz, trimmed by up to 100 ppm from the level of the input buffer (`drift_loop.hpp`) |
+| Audio | Gain, pre-emphasis (50, 75 or off) and a ceiling |
+| Second filter | 15 kHz low-pass and change to 192 kHz |
+| Composite | `MpxEncoder`: mono sum, difference on 38 kHz, pilot, RDS when turned on |
+| Blocks | 960 samples of 32 bits; 2^31 stands for 150 kHz of deviation |
+
+The multiband processor of SYNWAVE-ENCODER is not connected, and there is no measurement or control of the MPX power.
+
+**Shared area** (`fm_area.hpp`): a header of 128 bytes and 4 slots of 4096 bytes, each with a queue item of 32 bytes. The engine writes the data and then moves the producer counter; the reader moves the consumer counter and reports the time, the state and the counts of late and empty events. On Linux the area is a memfd. Handing its descriptor to another process is not implemented: engine and simulated FPGA run in one program.
+
+**Block file** (little-endian): 32 bytes of header (`SWFB`, version 1, flags with bit 0 = simulated, sample rate, samples per block, deviation of full scale in hertz, zeros), then each block as its queue item followed by the samples. It holds about 0.8 MB for each second; `max_output_mb` limits it.
