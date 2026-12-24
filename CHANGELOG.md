@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+- CI: a push starts the workflow only on `main`, so a pull request is checked once.
+
 ### Added
 
 - Streaming stations: `channel_mode` of each station (DAB+: stereo, mono, parametric stereo; DAB: stereo, joint stereo, dual mono, mono) and `channel_modes` in the status with what the configured encoder takes; `{channels}`, `{channel_mode}` and `{ps}` for a command of your own.
