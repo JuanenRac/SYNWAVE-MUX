@@ -45,7 +45,7 @@ GPL-3.0-or-later - see LICENSE
 | Technologies | C++20 |
 | Cible | Linux sur le module de calcul |
 | Licence | GPL-3.0-or-later |
-| Tests | 34 (`ctest`) |
+| Tests | 36 (`ctest`) |
 
 ## 📡 De quoi il s'agit
 
@@ -87,7 +87,7 @@ L'élément DETI suit l'ETSI TS 102 693 (figure 6) : indicateurs et compteur de 
 
 ### Canal d'information rapide (FIC)
 
-`include/synwave/fic.hpp` fabrique le FIC d'un ensemble DAB en mode de transmission I à partir d'une liste de sous-canaux et de services (ETSI EN 300 401) : 30 octets de FIG et un CRC dans chaque FIB, trois FIB toutes les 24 ms. `Carousel::next` donne les 96 octets du CIF suivant : FIG 0/0 en tête d'un sur quatre, l'intégralité des FIG 0/1 et 0/2 toutes les 96 ms, et les labels (FIG 1/0 et FIG 1/1) dans la place restante, chacun au moins une fois par seconde. Audio en mode flux avec protection égale contre les erreurs des jeux A et B ou, pour l'audio DAB, protection inégale (`include/synwave/uep.hpp`, tableaux 8 et 15), et identifiants de service sur 16 bits : ni données en paquets ni liaisons. La date et l'heure, le pays, la langue, le type de programme, les annonces et la signalisation du diaporama sont facultatifs (voir `docs/RUNNING.md`). Il produit des octets sur une machine hôte.
+`include/synwave/fic.hpp` fabrique le FIC d'un ensemble DAB en mode de transmission I à partir d'une liste de sous-canaux et de services (ETSI EN 300 401) : 30 octets de FIG et un CRC dans chaque FIB, trois FIB toutes les 24 ms. `Carousel::next` donne les 96 octets du CIF suivant : FIG 0/0 en tête d'un sur quatre, l'intégralité des FIG 0/1 et 0/2 toutes les 96 ms, et les labels (FIG 1/0 et FIG 1/1) dans la place restante, chacun au moins une fois par seconde. Audio en mode flux avec protection égale contre les erreurs des jeux A et B ou, pour l'audio DAB, protection inégale (`include/synwave/uep.hpp`, tableaux 8 et 15), et identifiants de service sur 16 bits. Les composantes en paquets avec des identifiants de service sur 32 bits, le chaînage de services, les informations de fréquence et les libellés étendus (FIG 2) sont aussi signalés (`docs/SIGNALLING.md`) ; les paquets eux-mêmes ne sont pas produits ici. La date et l'heure, le pays, la langue, le type de programme, les annonces et la signalisation du diaporama sont facultatifs (voir `docs/RUNNING.md`). Il produit des octets sur une machine hôte.
 
 ### Multiplex et sorties ETI et EDI
 
@@ -103,7 +103,7 @@ L'élément DETI suit l'ETSI TS 102 693 (figure 6) : indicateurs et compteur de 
 
 ## 🔧 Ce qui existe aujourd'hui
 
-Une vérification de la fréquence prévue par rapport aux bandes cibles FM et DAB, le modèle du signal composite FM et le générateur RDS de base, le lecteur d'entrée EDI, le générateur du FIC DAB, un multiplexeur avec sorties ETI et EDI, la couche PFT, le texte de configuration du multiplex et un modèle de référence du codage de canal et de l'OFDM, en C++, avec des tests sur ordinateur. Un service relie le multiplexeur aux sources par fichier ou réseau, avec horodatage et informations de service facultatives. Le multiplexeur n'a ni données en paquets ni liaisons. Rien n'a été échangé avec d'autres équipements. L'EDI peut aussi passer par deux chemins réseau, réunis à l'entrée, avec statistiques de pertes et injection de fautes pour les tests ; essayé seulement sur ordinateur et par l'adresse de bouclage. Un réseau à fréquence unique et la perte de la référence de temps sont aussi simulés, sur ordinateur seulement ; rien n'est émis. Les services DAB peuvent aussi utiliser une protection inégale contre les erreurs ou le jeu B de la protection égale. Un relais (`synwave-ediforward`) renvoie par UDP et TCP un flux EDI reçu, et un moteur de signal FM écrit des blocs de composite pour un FPGA simulé. Toute sortie réseau est désactivée par défaut.
+Une vérification de la fréquence prévue par rapport aux bandes cibles FM et DAB, le modèle du signal composite FM et le générateur RDS de base, le lecteur d'entrée EDI, le générateur du FIC DAB, un multiplexeur avec sorties ETI et EDI, la couche PFT, le texte de configuration du multiplex et un modèle de référence du codage de canal et de l'OFDM, en C++, avec des tests sur ordinateur. Un service relie le multiplexeur aux sources par fichier ou réseau, avec horodatage et informations de service facultatives. Le multiplexeur signale les composantes en paquets, le chaînage de services et les informations de fréquence ; il ne produit pas les paquets eux-mêmes. Rien n'a été échangé avec d'autres équipements. L'EDI peut aussi passer par deux chemins réseau, réunis à l'entrée, avec statistiques de pertes et injection de fautes pour les tests ; essayé seulement sur ordinateur et par l'adresse de bouclage. Un réseau à fréquence unique et la perte de la référence de temps sont aussi simulés, sur ordinateur seulement ; rien n'est émis. Les services DAB peuvent aussi utiliser une protection inégale contre les erreurs ou le jeu B de la protection égale. Un relais (`synwave-ediforward`) renvoie par UDP et TCP un flux EDI reçu, et un moteur de signal FM écrit des blocs de composite pour un FPGA simulé. Toute sortie réseau est désactivée par défaut.
 
 ## 📊 État du projet
 
