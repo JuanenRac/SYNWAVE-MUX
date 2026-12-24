@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import signal
 import socket
@@ -25,7 +26,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ETI_PORT, EDI_PORT = 19101, 19100
+ETI_PORT, EDI_PORT, SOURCE_PORT = 19101, 19100, 19201
 
 
 def fail(message: str) -> None:
@@ -89,6 +90,67 @@ def stop(folder: Path, process: subprocess.Popen) -> None:
         fail(f"process {pid} is still running after the stop")
 
 
+def external_encoders(folder: Path, options, text: str, environment: dict, decoder) -> None:
+    """The two ways of an external DAB+ encoder, both with tests/external_encoder_stand_in.py in its place (it codes no
+    audio): super frames on the standard output of a program that synwave-encoderd starts, and EDI (DSTI) over TCP to the
+    multiplexer from a program that runs by itself."""
+    work = folder / "external"
+    work.mkdir()
+    program = str(Path(options.dabframes).resolve())
+    for name, arguments in (("piped", ["silence", "--bitrate", "64", "--superframes", "20", "--pad",
+                                       str(folder / "chain_pad.conf")]),
+                            ("units", ["test-units", "--bitrate", "64", "--superframes", "20"])):
+        subprocess.run([program, *arguments, "--out", str(work / f"{name}.bin")], check=True)
+    subprocess.run([program, "pack", "--bitrate", "64", "--in", str(work / "units.bin"), "--out", str(work / "sent.bin")],
+                   check=True)
+    stand_in = str(ROOT / "tests" / "external_encoder_stand_in.py")
+    command = shlex.join([sys.executable, stand_in, "--stdout", str(work / "piped.bin")])
+    (work / "external.conf").write_text(f"enabled = on\ncommand = {command}\nbitrate_kbps = 64\n", encoding="utf-8")
+    multiplex = (folder / "multiplex.conf").read_text(encoding="utf-8")
+    multiplex = multiplex.replace("[service 4001]", "[subchannel 2]\nbitrate_kbps = 64\nlevel = 3\n\n[service 4001]")
+    multiplex += "\n[service 4003]\nlabel = Radio Three\nshort_label = Three\ncomponent = 2 dab+\n"
+    (work / "multiplex.conf").write_text(multiplex, encoding="utf-8")
+    for old, new in (("source.1 = silence", f"source.1 = tcp:127.0.0.1:{SOURCE_PORT}\nsource.2 = external:external.conf"),
+                     ("pad_file.1 = chain_pad.conf", ""), ("source.5 = file:test.mp2", "source.5 = none")):
+        text = text.replace(old, new)
+    text += "\nmux.prebuffer_frames = 20\n"  # room for the jitter of a loaded machine
+    (work / "chain.conf").write_text(text, encoding="utf-8")
+
+    def both(report) -> bool:
+        if report["state"] != "running" or not report["mux"]:
+            return False
+        inputs = {item["subchannel"]: item for item in report["mux"]["inputs"]}
+        return all(inputs[ident]["state"] == "ok" and inputs[ident]["packets"] > 0 for ident in (1, 2))
+
+    encoder = subprocess.Popen([sys.executable, stand_in, "--edi", str(work / "sent.bin"), "--bitrate", "64",
+                                "--port", str(SOURCE_PORT)])
+    try:
+        process = start(work)
+        wait_for(work, both, "the external encoders did not arrive")
+        time.sleep(6)
+        report = statistics(work)
+        if [item["source"] for item in report["sources"]][:2] != ["external", "external"]:
+            fail(f"sources: {report['sources']}")
+        rejected = [item["rejected"] for item in report["mux"]["inputs"] if item["subchannel"] in (1, 2)]
+        if any(rejected):
+            fail(f"the multiplexer rejected packets: {rejected}")
+        stop(work, process)
+    finally:
+        encoder.kill()
+        encoder.wait()
+    for ident, name in ((1, "sent"), (2, "piped")):
+        with open(work / "out" / "out.eti", "rb") as source:
+            data, bitrate, transport = decoder.subchannel_of_eti(source, ident)
+        if transport["errors"] or bitrate != 64:
+            fail(f"ETI sub-channel {ident}: {transport['errors']} errors, {bitrate} kbit/s")
+        result, _, _ = decoder.decode(data, bitrate)
+        if result["counts"]["superframes"] < 20 or result["counts"]["access_unit_crc_errors"]:
+            fail(f"external sub-channel {ident}: {result['counts']}")
+        if (work / f"{name}.bin").read_bytes()[:960] not in data:
+            fail(f"the first super frame of the {name} encoder is not in sub-channel {ident}")
+        print(f"sub-channel {ident}: {result['counts']['superframes']} super frames of the {name} stand-in encoder")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     for name in ("--muxd", "--encoderd", "--dabframes", "--tools"):
@@ -143,6 +205,8 @@ def main() -> None:
     frame = (folder / "test.mp2").read_bytes()[:144]
     if frame not in second:
         fail("the frames of the file source did not arrive")
+
+    external_encoders(folder, options, text, environment, decoder)
 
     # A second run: the live outputs, and each program killed once.
     process = start(folder)

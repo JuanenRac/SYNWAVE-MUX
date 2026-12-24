@@ -34,6 +34,62 @@ Error verdict(const Bytes& frame, const EdiConfig& config = EdiConfig()) { retur
 
 Bytes af_of(const Bytes& payload) { return make_af(0, kArCrcMajor1Minor0, 'T', payload); }
 
+// A TAG item written out byte for byte (the name of an ss<m> item is not text).
+Bytes tag_item(const Bytes& name, const Bytes& value) {
+    Bytes out = name;
+    const std::size_t bits = value.size() * 8;
+    out.insert(out.end(), {0, 0, static_cast<std::uint8_t>(bits >> 8), static_cast<std::uint8_t>(bits & 0xFF)});
+    out.insert(out.end(), value.begin(), value.end());
+    return out;
+}
+
+// DSTI frames, written from the figures of ETSI TS 102 693 (4: *ptr, 5: dsti, 7: ss<m>).
+void check_sti() {
+    EdiConfig sti;
+    sti.allow_sti = true;
+    const Bytes ptr = tag_item({'*', 'p', 't', 'r'}, {'D', 'S', 'T', 'I', 0, 0, 0, 0});
+    const Bytes ss_name = {'s', 's', 0, 1};
+    // Frame count 4 * 250 + 3; no STI header, no time stamp.
+    const Bytes plain = tag_item({'d', 's', 't', 'i'}, {0x04, 0x03});
+    // ISTC: rfa 0, TID 0, TIDext 0, CRCSTF 0, STID 0xABC; then three data bytes.
+    const Bytes stream = tag_item(ss_name, {0x00, 0x0A, 0xBC, 1, 2, 3});
+
+    const Bytes good = af_of(tags_payload({ptr, plain, stream}));
+    CHECK(verdict(good) == Error::BadProtocolTag);  // off unless the settings allow it
+    const ReadResult read = read_frame(sti, good);
+    CHECK(read.ok() && read.frame.sti && read.frame.has_dsti && !read.frame.has_deti && !read.frame.has_timestamp);
+    CHECK(read.frame.frame_counter == 1003 && read.frame.fic.empty());
+    CHECK(read.frame.sub_channels.size() == 1);
+    CHECK(read.frame.sub_channels[0].index == 1 && read.frame.sub_channels[0].stream_id == 0xABC);
+    CHECK(read.frame.sub_channels[0].scid == kNoSubChannelId);
+    CHECK(read.frame.sub_channels[0].data == Bytes({1, 2, 3}));
+
+    // All the fields: STIHF, ATSTF and RFADF; STAT, SPID, 8 bytes of time stamp, 9 bytes of rfa.
+    const Bytes full = tag_item({'d', 's', 't', 'i'}, {0xE0, 0x00, 0xFF, 0x12, 0x34, 2, 0, 0, 0, 9, 0xA, 0xB, 0xC,
+                                                   0, 0, 0, 0, 0, 0, 0, 0, 0});
+    const ReadResult all = read_frame(sti, af_of(tags_payload({ptr, full, stream})));
+    CHECK(all.ok() && all.frame.stat == 0xFF && all.frame.spid == 0x1234 && all.frame.has_timestamp);
+    CHECK(all.frame.timestamp == Bytes({2, 0, 0, 0, 9, 0xA, 0xB, 0xC}));
+
+    const auto refused = [&](const Bytes& dsti, const Bytes& ss) {
+        return verdict(af_of(tags_payload({ptr, dsti, ss})), sti);
+    };
+    CHECK(verdict(af_of(tags_payload({ptr, stream})), sti) == Error::BadDsti);                // no dsti item
+    CHECK(refused(tag_item({'d', 's', 't', 'i'}, {0x14, 0x00}), stream) == Error::BadDsti);       // frame count high 20
+    CHECK(refused(tag_item({'d', 's', 't', 'i'}, {0x00, 0xFA}), stream) == Error::BadDsti);       // frame count low 250
+    CHECK(refused(tag_item({'d', 's', 't', 'i'}, {0x80, 0x00}), stream) == Error::BadDsti);       // header flag, no header
+    CHECK(refused(tag_item({'d', 's', 't', 'i'}, {0x20, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0}), stream) == Error::BadDsti);
+    CHECK(refused(plain, tag_item(ss_name, {0x08, 0x00, 0x00, 1})) == Error::BadSubChannel);      // reserved bit
+    CHECK(refused(plain, tag_item(ss_name, {0x00, 0x00, 0x00})) == Error::BadSubChannel);         // no data
+    CHECK(refused(plain, tag_item({'s', 's', 0, 65}, {0, 0, 0, 1})) == Error::BadSubChannel);     // above the setting
+    CHECK(refused(plain, tag_item({'s', 's', 0, 0}, {0, 0, 0, 1})) == Error::UnknownTag);         // not a stream
+    CHECK(refused(plain, tag_item({'e', 's', 't', 1}, {0, 0, 0, 1})) == Error::UnknownTag);       // an item of DETI
+    CHECK(verdict(af_of(tags_payload({ptr, plain, stream, stream})), sti) == Error::DuplicateTag);
+    CHECK(std::string(to_string(Error::BadDsti)) == "bad dsti");
+    EdiConfig parsed;
+    CHECK(parse_edi_config("allow_sti = on\n", parsed).empty() && parsed.allow_sti);
+}
+
 }  // namespace
 
 int main() {
@@ -256,5 +312,6 @@ int main() {
     CHECK(!parse_edi_config("unknown_key = 1\n", parsed).empty());
     CHECK(parsed.require_crc == kept.require_crc && parsed.fic_bytes == kept.fic_bytes && parsed.max_tags == kept.max_tags);
     CHECK(std::string(to_string(Error::BadCrc)) == "bad crc");
+    check_sti();
     return 0;
 }

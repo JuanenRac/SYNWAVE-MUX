@@ -605,6 +605,7 @@ private:
     void take(Input& input, const Bytes& packet, std::int64_t unix_ms) {
         edi::EdiConfig reader;
         reader.allow_unknown_tags = true;  // other encoders add items of their own
+        reader.allow_sti = true;           // an audio encoder sends STI-D (DSTI); the first stream is then the one taken
         reader.max_payload_bytes = 65535;
         const edi::ReadResult result = edi::read_frame(reader, packet);
         const edi::SubChannel* found = nullptr;

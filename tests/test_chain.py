@@ -102,6 +102,22 @@ class ChainTest(unittest.TestCase):
                 (self.folder / "chain.conf").write_text(f"multiplex_file = multiplex.conf\n{line}\n")
                 chain.Config(self.folder / "chain.conf")
 
+    def test_an_encoder_that_sends_edi(self):
+        config = self.config("source.1 = tcp:127.0.0.1:9300")
+        self.assertIn("input.1 = tcp:127.0.0.1:9300", config.mux_text(self.folder))
+        self.assertEqual(config.encoder_ids(), [])  # this service starts no encoder for it
+        self.running = chain.Chain(config)
+        self.assertEqual(self.running.statistics()["sources"],
+                         [{"subchannel": 1, "source": "external", "bitrate_kbps": 64}])
+        self.assertIn("input.1 = udp:127.0.0.1:9300",
+                      self.config("source.1 = udp:127.0.0.1:9300").mux_text(self.folder))
+        with self.assertRaisesRegex(chain.ConfigError, "a source is"):
+            self.config("source.1 = tcp:")
+        (self.folder / "multiplex.conf").write_text(MULTIPLEX.replace("bitrate_kbps = 48", "bitrate_kbps = 48\n"
+                                                    "[subchannel 2]\nbitrate_kbps = 32"))
+        with self.assertRaisesRegex(chain.ConfigError, "this port is the one"):
+            self.config("source.1 = silence", "source.2 = tcp:127.0.0.1:9002")
+
     def test_check_passes_on_the_refusal_of_a_program(self):
         config = self.config("source.1 = silence")
         self.assertEqual(chain.check(config), "")
