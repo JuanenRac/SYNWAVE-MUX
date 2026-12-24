@@ -108,6 +108,7 @@ add_test(NAME signal_fm_example
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
   add_test(NAME test_chain COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_chain.py")
+  add_test(NAME test_stations COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_stations.py")
 endif()
 
 # The DAB signal engine (tools/synwave_signal_dab.cpp), against a simulated FPGA, and its tests.

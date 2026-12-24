@@ -1,0 +1,56 @@
+# =============================================================================
+# SYNWAVE - DAB+ streaming stations end to end
+# Copyright (C) 2026 JuanenRac (Electro Hobby 3D) <electrohobby3d@gmail.com>
+# GPL-3.0-or-later - see LICENSE
+# =============================================================================
+# Debian trixie, the system of the CM5, on x86 and on arm64: the installer, then ten synthetic streams through ffmpeg,
+# ODR-AudioEnc and ODR-PadEnc into synwave-muxd, read back with SYNWAVE-TOOLS. No radio.
+
+name: Stations
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stations-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  end-to-end:
+    name: Ten stations (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86-64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out SYNWAVE-TOOLS
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: JuanenRac/SYNWAVE-TOOLS
+          path: chain-deps/tools
+          persist-credentials: false
+
+      - name: Install and run in Debian trixie
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work debian:trixie bash -c '
+            set -e
+            sh tools/install_stations.sh --no-service
+            python3 tests/e2e_stations.py --muxd /opt/synwave/dab/synwave-muxd --tools chain-deps/tools/src
+          '
