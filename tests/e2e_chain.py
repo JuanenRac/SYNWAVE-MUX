@@ -112,7 +112,7 @@ def external_encoders(folder: Path, options, text: str, environment: dict, decod
     multiplex += "\n[service 4003]\nlabel = Radio Three\nshort_label = Three\ncomponent = 2 dab+\n"
     (work / "multiplex.conf").write_text(multiplex, encoding="utf-8")
     for old, new in (("source.1 = silence", f"source.1 = tcp:127.0.0.1:{SOURCE_PORT}\nsource.2 = external:external.conf"),
-                     ("pad_file.1 = chain_pad.conf", ""), ("source.5 = file:test.mp2", "source.5 = none")):
+                     ("pad_file.1 = chain_pad.conf", ""), ("channel_mode.1 = mono", ""), ("source.5 = file:test.mp2", "source.5 = none")):
         text = text.replace(old, new)
     text += "\nmux.prebuffer_frames = 20\n"  # room for the jitter of a loaded machine
     (work / "chain.conf").write_text(text, encoding="utf-8")
