@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.0.4] - FM and DAB signal engines and the DAB chain service
+
 ### Added
 
 - DAB signal engine: outside a single frequency network it runs on a steady clock, so a correction of the time of the computer does not disturb it. The end-to-end test waits for the engines to listen and judges only a run without timing events.
