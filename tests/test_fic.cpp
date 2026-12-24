@@ -22,7 +22,7 @@ Ensemble example() {
     e.label = "SYNWAVE Lab";
     e.short_label = "SYNWAVE";
     e.sub_channels = {{1, 64, 3}, {5, 48, 3}};
-    e.services = {{0x4001, "Radio One", "One", {{1, kAsctyDabPlus}}}, {0x4002, "Radio Two", "Two", {{5, kAsctyDab}}}};
+    e.services = {{0x4001, "Radio One", "One", {{1, kAsctyDabPlus}}}, {0x4002, "Radio Two", "Two", {{5, kAsctyDabPlus}}}};
     return e;
 }
 
@@ -57,7 +57,7 @@ int main() {
     CHECK(fig_0_0(e, 5000) == fig_0_0(e, 0));
     // Sub-channel 1: start 0, 48 capacity units; sub-channel 5: start 48, 36 capacity units; long form, level 3-A.
     CHECK((fig_0_1(e).size() == 1 && fig_0_1(e)[0] == Bytes{0x09, 0x01, 0x04, 0x00, 0x88, 0x30, 0x14, 0x30, 0x88, 0x24}));
-    CHECK((fig_0_2(e).size() == 1 && fig_0_2(e)[0] == Bytes{0x0B, 0x02, 0x40, 0x01, 0x01, 0x3F, 0x06, 0x40, 0x02, 0x01, 0x00, 0x16}));
+    CHECK((fig_0_2(e).size() == 1 && fig_0_2(e)[0] == Bytes{0x0B, 0x02, 0x40, 0x01, 0x01, 0x3F, 0x06, 0x40, 0x02, 0x01, 0x3F, 0x16}));
 
     // FIB: end marker, zero padding and the inverted CRC.
     const Fib empty = make_fib(Bytes());

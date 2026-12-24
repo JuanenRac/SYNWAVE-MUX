@@ -104,7 +104,7 @@ fic::Ensemble example() {
     e.label = "SYNWAVE Lab";
     e.short_label = "SYNWAVE";
     e.sub_channels = {{1, 64, 3}, {5, 48, 1}};
-    e.services = {{0x4001, "Radio One", "One", {{1, fic::kAsctyDabPlus}}}, {0x4002, "Radio Two", "Two", {{5, fic::kAsctyDab}}}};
+    e.services = {{0x4001, "Radio One", "One", {{1, fic::kAsctyDabPlus}}}, {0x4002, "Radio Two", "Two", {{5, fic::kAsctyDabPlus}}}};
     return e;
 }
 
@@ -208,7 +208,7 @@ int main() {
     bad.streams[1].sad = 0;  // over the first sub-channel
     CHECK(dab::Modulator().push(bad, samples) == dab::ModulatorResult::Rejected);
     bad = sent[0];
-    bad.streams[0].tpl = 0x26;  // set B
+    bad.streams[0].tpl = 0x28;  // a reserved option
     CHECK(dab::Modulator().push(bad, samples) == dab::ModulatorResult::Rejected);
     bad = sent[0];
     bad.streams[1].sad = 800;  // beyond the last capacity unit

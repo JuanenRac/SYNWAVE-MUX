@@ -6,10 +6,12 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- Protection profiles of the whole audio range: unequal error protection (`protection = uep`, short form of FIG 0/1, tables 8 and 15 of EN 300 401) and equal error protection of set B (`protection = eep-b`), in the FIC, the ETI and EDI type and protection level, the multiplex text and the channel coding model. Host tests only.
 - Live ETI(NI) over TCP in `synwave-muxd` (`eti_tcp_listen`, off by default): every frame with its time stamp to up to 8 connected programs. Tried over the loopback address only.
 
 ### Fixed
 
+- A multiplex with DAB (MP2) audio on equal protection at a bit rate that the standard reserves for unequal protection is now refused, and so is DAB+ on unequal protection. `docs/examples/multiplex.conf` uses unequal protection for its DAB service.
 - ETI(NI): the time stamp (TIST) is written and read in its place after ETS 300 799, table C.2: one reserved byte `FF` and then the 24 bits of the stamp. It was written one byte early, so equipment following the standard would have read another instant.
 
 ### Changed

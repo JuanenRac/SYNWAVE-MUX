@@ -127,7 +127,7 @@ public:
 
         Bits cif = prbs(kCifBits);  // the padding of the capacity units that no sub-channel uses (clause 13)
         for (const Stream& s : frame.streams) {
-            const Bits coded = interleavers_[s.scid].next(code_sub_channel(s.data, level_of(s.tpl)));
+            const Bits coded = interleavers_[s.scid].next(code_sub_channel(s.data, level_of(s.tpl), protection_of(s.tpl)));
             std::copy(coded.begin(), coded.end(), cif.begin() + static_cast<std::ptrdiff_t>(s.sad * kCuBits));
         }
         if (held_ == 0 && frame.frame_phase % 4 != 0) {
@@ -153,9 +153,13 @@ private:
         bool operator==(const Layout& o) const { return !(*this != o); }
     };
 
-    static unsigned level_of(unsigned tpl) { return (tpl & 0x03U) + 1; }
+    // The type and protection level of ETS 300 799, table 6 (see tpl_of()).
+    static fic::Protection protection_of(unsigned tpl) {
+        return (tpl & 0x20U) == 0 ? fic::Protection::Uep : (tpl & 0x04U) != 0 ? fic::Protection::EepB : fic::Protection::EepA;
+    }
+    static unsigned level_of(unsigned tpl) { return (tpl & ((tpl & 0x20U) == 0 ? 0x07U : 0x03U)) + 1; }
 
-    // Equal error protection of set A, whole multiples of 8 kbit/s, inside the CIF and not over another sub-channel.
+    // A protection profile of the standard, inside the CIF and not over another sub-channel.
     static bool check(const LogicalFrame& frame, std::vector<Layout>& layout) {
         if (!usable(frame)) {
             return false;
@@ -163,12 +167,14 @@ private:
         std::array<bool, fic::kCapacityUnits> used{};
         std::array<bool, 64> ids{};
         for (const Stream& s : frame.streams) {
-            if ((s.tpl & 0x3CU) != 0x20U || s.data.size() % 24 != 0 || s.data.size() > 1728 * 3 || ids[s.scid]) {
+            const bool known_type = (s.tpl & 0x38U) == 0x10U || (s.tpl & 0x38U) == 0x20U;  // unequal, or set A or B
+            if (!known_type || s.data.size() % 24 != 0 || s.data.size() > 1824 * 3 || ids[s.scid]) {
                 return false;
             }
             ids[s.scid] = true;
-            const unsigned units = fic::capacity_units(static_cast<unsigned>(s.data.size() / 3), level_of(s.tpl));
-            if (s.sad + units > fic::kCapacityUnits) {
+            const unsigned units =
+                fic::capacity_units(static_cast<unsigned>(s.data.size() / 3), level_of(s.tpl), protection_of(s.tpl));
+            if (units == 0 || s.sad + units > fic::kCapacityUnits) {
                 return false;
             }
             for (unsigned u = s.sad; u < s.sad + units; ++u) {
