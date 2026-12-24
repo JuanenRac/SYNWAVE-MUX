@@ -60,19 +60,7 @@ The AF packets go out byte for byte, so sequence numbers, FIC, time stamps and d
 
 ## Signalling
 
-Besides the labels and the multiplex organisation, `multiplex.conf` can set:
-
-| Section | Key | Meaning |
-|---|---|---|
-| `[ensemble]` | `ecc`, `lto_half_hours`, `international_table` | country and local time offset (FIG 0/9) |
-| `[ensemble]` | `date_time = on` | date and time in UTC (FIG 0/10) |
-| `[ensemble]` | `reconfiguration_count` | FIG 0/7 |
-| `[service]` | `language` (hexadecimal code of ETSI TS 101 756) | FIG 0/5 |
-| `[service]` | `programme_type` (0 to 31) | FIG 0/17 |
-| `[service]` | `announcements`, `clusters` | announcement support (FIG 0/18) |
-| `[service]` | `slideshow = on` | MOT slideshow in the X-PAD (FIG 0/8 and 0/13) |
-
-An announcement is switched on with `control_file`: one line for each, `cluster types sub-channel`, for example `1 traffic,news 1`. The file is read about once a second; removing the line ends the announcement (FIG 0/19).
+Labels and extended labels, date and time, country, language, programme type, announcements, packet mode components, service linking, frequency information, services of other ensembles and announced changes are set in `multiplex.conf`; announcements and dynamic programme types are switched with `control_file`. All of it is in [SIGNALLING.md](SIGNALLING.md).
 
 ## Live ETI
 

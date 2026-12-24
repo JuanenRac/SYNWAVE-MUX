@@ -79,7 +79,7 @@ int main() {
     found.clear();
     CHECK(run(carousel, 40, found));
     CHECK(found[19].size() == 20);
-    CHECK((found[19][0] == fic::Bytes{0x13, 0x01, 0x00, 0x00, 0x01}));
+    CHECK((found[19][0] == fic::Bytes{0x13, 0x01, 0x00, 0x00, 0x81}));
 
     // Every label still goes out at least once a second with all the service information.
     found.clear();

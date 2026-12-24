@@ -4,6 +4,16 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Signalling of the DAB multiplex (`docs/SIGNALLING.md`, example `docs/examples/multiplex_signalling.conf`)
+
+- Packet mode signalling: packet components in programme and data services with 32-bit identifiers (FIG 0/2, 0/3, 0/8, 0/13, 0/14). The packets themselves are not made here.
+- Service following: service linking (FIG 0/6), frequency information for DAB, FM, DRM and AMSS (FIG 0/21) and services of other ensembles (FIG 0/24); announced changes of a component (FIG 0/20).
+- Extended labels (FIG 2) in UTF-8 or UTF-16 with the text control field, or the older form with a short label. Labels now take every character of the EBU Latin set, such as letters with accents; secondary components have labels and language; a service may have a country code of its own.
+- A programme type that follows what is on, switched with the control file.
+- Every label and piece of service information goes out at least once a second and the service following databases at least every 10 s, the most overdue first; a configuration that cannot is refused.
+- Announcements: in every 96 ms for 5 s and then once a second; the control file now takes one type for each announcement and cluster 255 for alarms; a service has at most 7 clusters and no alarm flag of its own; the configuration information is sent with `alarm = on`; FIG 0/8 is sent for every secondary component.
+- Date and time is left out while the time reference is lost.
+
 - Test of the stations: the number of a stand-in stream is read as a number before it goes into a response header.
 
 - Streaming stations: the alarms name the source that plays at that moment; just after a change of source the report could lack the backup or fallback warning.

@@ -1,0 +1,87 @@
+# =============================================================================
+# SYNWAVE - Signalling read back by two analyzers
+# Copyright (C) 2026 JuanenRac (Electro Hobby 3D) <electrohobby3d@gmail.com>
+# GPL-3.0-or-later - see LICENSE
+# =============================================================================
+# synwave-muxd writes an ETI file with every kind of signalling (docs/examples/multiplex_signalling.conf), an
+# announcement and a dynamic programme type. The inspector of SYNWAVE-TOOLS reads it and must find no error; etisnoop
+# (built from its own repository, on the runner only, none of it is part of this repository) reads the same file and
+# both are compared FIG by FIG. Simulated data, no radio.
+
+name: Signalling
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: signalling-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  read-back:
+    name: Inspector and etisnoop on the signalling
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out SYNWAVE-TOOLS
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: JuanenRac/SYNWAVE-TOOLS
+          path: signalling-deps/tools
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Build the multiplexer and the other analyzer
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends build-essential automake autoconf libtool pkg-config libfaad-dev
+          git clone --quiet https://github.com/Opendigitalradio/etisnoop.git "$RUNNER_TEMP/etisnoop"
+          cd "$RUNNER_TEMP/etisnoop"
+          git checkout --quiet 8a5763bbc35cce7de698cfeac13ef3e2d9f63ae2
+          ./bootstrap.sh > build.log 2>&1 && ./configure >> build.log 2>&1 && make -j4 >> build.log 2>&1 || { tail -50 build.log; exit 1; }
+          cmake -S "$GITHUB_WORKSPACE" -B "$RUNNER_TEMP/mux" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/mux" --target synwave-muxd
+
+      - name: Make the stream and read it with both
+        env:
+          PYTHONPATH: signalling-deps/tools/src
+        run: |
+          work="$RUNNER_TEMP/signalling"
+          mkdir -p "$work"
+          cp docs/examples/multiplex_signalling.conf "$work/multiplex.conf"
+          printf '1 traffic 1\npty 4001 4\n' > "$work/control.txt"
+          printf 'multiplex_file = multiplex.conf\neti_file = out.eti\nmax_frames = 500\ntime_stamps = on\ncontrol_file = control.txt\n' > "$work/muxd.conf"
+          "$RUNNER_TEMP/mux/synwave-muxd" --config "$work/muxd.conf"
+          status=0
+          echo "== inspector"
+          python -m synwave_tools.inspector "$work/out.eti" || status=1
+          python -m synwave_tools.inspector "$work/out.eti" --json --figs > "$work/out.json" || true
+          echo "== etisnoop"
+          "$RUNNER_TEMP/etisnoop/etisnoop" -i "$work/out.eti" > "$work/out.txt" 2> "$work/out.err" || echo "the reference analyzer ended with $?"
+          head -c 2000 "$work/out.err"
+          for name in 0/3 0/6 0/14 0/20 0/21 0/24 2/0 2/1; do
+            echo "== FIG $name as etisnoop prints it"
+            grep -m1 -A24 "FIG: $name\$" "$work/out.txt" || echo "not printed"
+          done
+          # Two things the comparison cannot take as printed: for a packet component (TMId 3) etisnoop shows bits of
+          # the SCId as a sub-channel, and it names the other identifiers of a linkage list by their kind. The first
+          # line is dropped and the RDS identifiers are compared as the values they are.
+          sed -e '/Mode: MSC Packet/{n;/SubChannel ID/d}' -e 's/RDS PI: 0x/DAB SId: 0x/' "$work/out.txt" > "$work/compare.txt"
+          echo "== comparison"
+          python signalling-deps/tools/tools/inspect_compare.py "$work/out.json" "$work/compare.txt" || status=1
+          exit $status

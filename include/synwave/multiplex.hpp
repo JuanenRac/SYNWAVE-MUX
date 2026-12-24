@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -160,8 +161,10 @@ public:
 
     std::size_t underruns() const { return underruns_; }
 
-    // For FIG 0/10 and FIG 0/19.
+    // For FIG 0/10, FIG 0/17 and FIG 0/19.
     void set_time(const fic::DateTime& time) { carousel_.set_time(time); }
+    void clear_time() { carousel_.clear_time(); }
+    void set_programme_types(const std::map<std::uint32_t, unsigned>& types) { carousel_.set_programme_types(types); }
     void set_switching(const std::vector<fic::Switching>& active) { carousel_.set_switching(active); }
 
 private:

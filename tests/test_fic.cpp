@@ -49,7 +49,7 @@ int main() {
     CHECK(character_flags("Radio One", "One", flags) && flags == 0x0380U);
     CHECK(character_flags("AB", "", flags) && flags == 0);
     CHECK(!character_flags("Radio", "xyz", flags));
-    CHECK(!label_character('$') && !label_character('{') && !label_character('\n') && label_character('z'));
+    CHECK(label_character('$') && !label_character('{') && !label_character('\n') && label_character('z'));
 
     // FIG by FIG, byte by byte.
     CHECK((fig_0_0(e, 0) == Bytes{0x05, 0x00, 0x4F, 0xFF, 0x00, 0x00}));
@@ -132,7 +132,7 @@ int main() {
     CHECK(carousel.next(fic));
     CHECK(carousel.configure(many(40)) == "the multiplex configuration does not fit in 96 ms of FIC");
     bad = e;
-    bad.label = "Cash $";
+    bad.label = "Cash {";
     CHECK(!validate(bad).empty());
     bad = e;
     bad.services[0].components[0].subchannel_id = 9;

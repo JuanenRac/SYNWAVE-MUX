@@ -53,11 +53,22 @@ int test_settings() {
                             "multiplex_file = m\nprebuffer_frames = 20\nbuffer_frames = 10"}) {
         CHECK(!service::parse_service_config(bad, c).empty());
     }
+    fic::Ensemble e;
+    e.eid = 0x4FFF;
+    e.alarm = true;
+    e.sub_channels = {{5, 64, 3}};
+    e.services = {{0x4001, "Radio One", "One", {{5, fic::kAsctyDabPlus}}}};
+    e.services[0].programme_type = 10;
     std::vector<fic::Switching> active;
-    CHECK(service::parse_control("# none\n1 traffic,news 5\n", active));
-    CHECK(active.size() == 1 && active[0].flags == 0x12 && active[0].subchannel_id == 5);
-    CHECK(!service::parse_control("1 traffic", active));
-    CHECK(active.size() == 1);
+    std::map<std::uint32_t, unsigned> types;
+    CHECK(service::parse_control("# none\n1 traffic 5\n255 alarm 5\npty 4001 4\n", e, active, types));
+    CHECK(active.size() == 2 && active[0].flags == 0x02 && active[0].subchannel_id == 5 && active[1].cluster == 255);
+    CHECK(types.size() == 1 && types.at(0x4001) == 4);
+    for (const char* bad : {"1 traffic", "1 traffic,news 5", "1 traffic 6", "1 traffic 5\n1 news 5", "1 alarm 5", "255 news 5",
+                            "pty 4001 32", "pty 4002 1", "pty 4001 1\npty 4001 2"}) {
+        CHECK(!service::parse_control(bad, e, active, types));
+    }
+    CHECK(active.size() == 2 && types.size() == 1);
     return 0;
 }
 
