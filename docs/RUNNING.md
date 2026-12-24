@@ -142,11 +142,29 @@ python3 tools/synwave_chain.py --config docs/examples/chain.conf --check
 python3 tools/synwave_chain.py --config docs/examples/chain.conf
 ```
 
-The programs have to be in the `PATH` or be named with `encoder_program` and `mux_program`. Each sub-channel takes `silence` (DAB+ super frames of silent audio with the dynamic label), `external:FILE` (DAB+ from an encoder of your own, run by `synwave-encoderd`), `tcp:ADDRESS:PORT` or `udp:ADDRESS:PORT` (EDI from an encoder of your own that runs by itself), `zmq:ADDRESS:PORT` (the same over ZeroMQ), `file:PATH` (bytes already coded, DAB+ or Layer II) or `none`. There is no audio codec here, so a tone cannot be a source. `channel_mode.N` (`auto`, `mono`, `stereo`, `joint_stereo`, `dual_mono`, `parametric_stereo`) is handed to the `synwave-encoderd` of a `silence` or `external:FILE` sub-channel; without it nothing is said. The encoder refuses what cannot be coded (`docs/SUPPORT_MATRIX.md` of SYNWAVE-ENCODER) and the chain does not start: DAB+ has no dual mono, neither of these two sources can use parametric stereo (the encoder does not code their audio itself), and an external program takes only mono or stereo, which sets what it is fed. ETI and EDI go to the files and local network ports written with `mux.` keys.
+The programs have to be in the `PATH`, be named with `encoder_program` and `mux_program`, or be where the installer puts them: beside `synwave_chain.py` (`/opt/synwave/dab`) or in `/opt/synwave/encoder`. Each sub-channel takes `silence` (DAB+ super frames of silent audio with the dynamic label), `aac:INPUT` or `mp2:INPUT` (real audio, below), `external:FILE` (DAB+ from an encoder of your own, run by `synwave-encoderd`), `tcp:ADDRESS:PORT` or `udp:ADDRESS:PORT` (EDI from an encoder of your own that runs by itself), `zmq:ADDRESS:PORT` (the same over ZeroMQ), `file:PATH` (bytes already coded, DAB+ or Layer II) or `none`. `channel_mode.N` (`auto`, `mono`, `stereo`, `joint_stereo`, `dual_mono`, `parametric_stereo`) is handed to the `synwave-encoderd` of a `silence`, `aac:`, `mp2:` or `external:FILE` sub-channel; without it nothing is said, and two channels are coded apart. The encoder refuses what cannot be coded (`docs/SUPPORT_MATRIX.md` of SYNWAVE-ENCODER) and the chain does not start: DAB+ has no dual mono, parametric stereo needs `aac:`, and an external program takes only mono or stereo, which sets what it is fed. ETI and EDI go to the files and local network ports written with `mux.` keys.
+
+### Real audio: the `aac:` and `mp2:` sources
+
+`aac:` makes DAB+ (a `dab+` component), `mp2:` classic DAB (a `dab` component); both are coded by the encoders of SYNWAVE-ENCODER. None is on unless written: the example and the installer start with silence. HE-AAC, which DAB+ always uses at 48 kbit/s and below, may need a patent licence.
+
+| Source | What it takes |
+|---|---|
+| `aac:file:PATH` | An audio file in a loop. PCM WAV at 48 kHz, mono or stereo, 16 or 24 bit, is read by the encoder; any other file is decoded by ffmpeg |
+| `aac:http://...` | An Icecast or Shoutcast stream: the encoder fetches it, ffmpeg decodes it and its titles become the dynamic label. A server that redirects to https needs the `https://` address |
+| `aac:https://...`, `aac:http://....m3u8` | ffmpeg fetches and decodes it (no titles). The certificate is not checked |
+| `aac:alsa:DEVICE` | A sound card or USB input (`arecord -L` lists them; `plughw:` converts to 48 kHz stereo) |
+| `aac:sdp:FILE`, `aac:rtp:ADDRESS:PORT` | An AES67 stream, or RTP with 16-bit stereo PCM at 48 kHz |
+
+The same inputs work with `mp2:`. An address with a user name or password is not taken. `pad_file.N` and `slides_dir.N` add the label and the slideshow; `sbr.N = on` uses HE-AAC above 48 kbit/s; `silence_after_s.N` sets when a quiet input is told.
+
+An input that stops is tried again by the programs themselves, and silence is coded in its place meanwhile, so the multiplex never stops. In the statistics each of these sources has `"source": "external"` (coded outside the multiplexer), `"codec"` (`aac` or `mp2`), `"input"` (`file`, `http`, `https`, `alsa`, `sdp` or `rtp`; the address itself is not written) and `"audio"`: `state` (`waiting`, `starting`, `ok`, `silent`, `no_audio`), `restarts`, `starved_frames` and `level`, the VU meters (`peak_dbfs`, `rms_dbfs`, `hold_dbfs` and `clip` as left and right, `silent`, `silent_s`). With `no_audio` the state of the service is `degraded` and a line in the log says which input to check.
+
+On Debian or Raspberry Pi OS "trixie" (x86-64 or arm64, such as a Compute Module 5), `sudo sh tools/install_chain.sh` installs ffmpeg and alsa-utils, builds both programs (the encoder from the SYNWAVE-ENCODER repository, or from `--encoder FOLDER`), writes `/etc/synwave/chain.conf` with silent sources and installs `synwave-chain.service` without enabling it. Edit the sources, check them with `python3 /opt/synwave/dab/synwave_chain.py --config /etc/synwave/chain.conf --check` and start it with `systemctl enable --now synwave-chain`. It has not been run on a CM5.
 
 ### An external DAB+ encoder
 
-SYNWAVE contains no audio codec and ships none. A DAB+ encoder is a separate program that you install and run yourself, and it can be connected in two ways:
+Another DAB+ encoder than the one of SYNWAVE can be used too. It is a separate program that you install and run yourself, and it can be connected in two ways:
 
 - **EDI**, the way of ODR-AudioEnc and other encoders that feed a multiplexer. Write `source.1 = tcp:127.0.0.1:9201` and point the EDI output of the encoder at that address, at the bit rate of the sub-channel. The service does not start or stop that program. The statistics show the source as `external`, and the state of the input is under `mux`.
 - **Standard output**: `source.1 = external:external.conf`, where the program writes DAB+ super frames and `synwave-encoderd` runs it (see `docs/CODEC_STAGES.md` of SYNWAVE-ENCODER).
@@ -155,7 +173,7 @@ The licence and the patents of that program are yours to check. ODR-AudioEnc, fo
 
 A program that ends, or whose frame count stands still, is started again, waiting longer each time in a row. The statistics file is JSON replaced in one step: `state` (`starting`, `running`, `degraded`, `stopped`), for each program its `pid`, `restarts`, `stalls` and `last_exit`, and the state of the multiplexer and of each encoder (`null` when a program has not written one). It also carries the ensemble identifier and labels and the source and bit rate of each sub-channel, as configured when the service started. `origin` is `SIMULATED`: nothing is on air. SYNWAVE-SERVER on the same computer reads the file when `SYNWAVE_DAB_CHAIN_FILE` names it (off by default).
 
-For systemd, see `docs/examples/synwave-chain.service`; it replaces `synwave-muxd.service`. It has not been installed on a CM5.
+For systemd, see `docs/examples/synwave-chain.service` (installed by `tools/install_chain.sh`); it replaces `synwave-muxd.service`. It has not been installed on a CM5.
 
 The unit runs with `DynamicUser`, whose state directory other users cannot enter. For another program to read the statistics, set `statistics_file = /run/synwave-chain/statistics.json` in the settings of the service; the unit creates that folder.
 

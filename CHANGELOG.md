@@ -6,6 +6,10 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- Chain service: sources `aac:INPUT` (DAB+) and `mp2:INPUT` (DAB) code real audio with the encoders of SYNWAVE-ENCODER from an audio file, an HTTP or HTTPS stream, a sound card, AES67 or RTP, with every channel mode that each codec has, `sbr.N` and `silence_after_s.N`. None is on unless written.
+- Chain service: the statistics say for each of these sources its codec, input, audio state (`ok`, `silent`, `no_audio`), restarts and VU meter levels; `degraded` while a source gives no audio (statistics schema 1.3, additions only).
+- `tools/install_chain.sh`: one step installation of the chain on Debian trixie, x86-64 and arm64, with the encoder where the service finds it; the service is left off.
+- End to end test of the real audio sources on arm64 (`tests/e2e_audio.py`): tones through every channel mode, decoded from ETI and EDI with the receiver dablin, streams cut and reconnected.
 - Streaming stations: `channel_mode` of each station (DAB+: stereo, mono, parametric stereo; DAB: stereo, joint stereo, dual mono, mono) and `channel_modes` in the status with what the configured encoder takes; `{channels}`, `{channel_mode}` and `{ps}` for a command of your own.
 - Streaming stations: `external_encoder` takes a station from an encoder of your own over ZeroMQ, or EDI over TCP or UDP; off by default.
 - Streaming stations: `PUT /network` for ZeroMQ, further EDI destinations and live changes of names, all off by default, and `network` and `outputs` (ETI and EDI files, listening ports, UDP destinations) in the status.

@@ -1,0 +1,199 @@
+# =============================================================================
+# SYNWAVE - tools/chain_audio.py
+# Copyright (C) 2026 JuanenRac (Electro Hobby 3D) <electrohobby3d@gmail.com>
+# GPL-3.0-or-later - see LICENSE
+# =============================================================================
+"""The `aac:` and `mp2:` sources of the chain service: real audio that synwave-encoderd codes.
+
+This module says which input of the encoder a source becomes (with ffmpeg for what the encoder cannot read by itself) and
+watches what the encoder reports about the audio. No audio passes through here.
+"""
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import shutil
+import wave
+from pathlib import Path
+
+CODECS = ("aac", "mp2")
+RATE = 48000
+FILE_MAX = 256 * 1024 * 1024  # what synwave-encoderd reads into memory
+URL_MAX = 800  # the command line of the encoder settings takes 1024 characters
+# What ffmpeg may open for an address: never a file of this computer named by a playlist.
+REMOTE_PROTOCOLS = "http,https,httpproxy,tcp,tls,crypto,hls,data"
+FFMPEG = "exec ffmpeg -nostdin -hide_banner -loglevel error"
+PCM = "-vn -f s16le -ar 48000 -ac 2 pipe:1"
+NO_AUDIO_AFTER_S = 3.0  # without a whole read for this long, the source gives no audio
+START_GRACE_S = 10.0  # a stream may take this long to deliver its first audio
+
+
+class AudioError(Exception):
+    pass
+
+
+def which(program: str):
+    return shutil.which(program)
+
+
+def printable(value: str) -> bool:
+    return all(" " <= letter <= "~" for letter in value)
+
+
+def native_wav(path: Path) -> bool:
+    """Whether synwave-encoderd reads the file by itself: PCM WAV of 16 or 24 bits, mono or stereo, at 48 kHz."""
+    if path.suffix not in (".wav", ".WAV"):
+        return False
+    try:
+        if path.stat().st_size > FILE_MAX:
+            return False
+        with wave.open(str(path), "rb") as sound:
+            return (sound.getframerate() == RATE and sound.getnchannels() in (1, 2) and sound.getsampwidth() in (2, 3)
+                    and sound.getnframes() > 0)
+    except (OSError, EOFError, wave.Error):
+        return False
+
+
+class AudioSource:
+    """One `aac:INPUT` or `mp2:INPUT` of a sub-channel. `kind` is the sort of input, for the statistics: the address or
+    path itself is never written there."""
+
+    def __init__(self, codec: str, spec: str, folder: Path):
+        self.codec = codec
+        self.path = None
+        scheme, colon, rest = spec.partition(":")
+        if not colon or not rest:
+            raise AudioError(f"{codec}: is followed by file:PATH, an http:// or https:// address, alsa:DEVICE, "
+                             "sdp:FILE or rtp:ADDRESS:PORT")
+        if scheme in ("file", "sdp"):
+            self.kind = scheme
+            self.path = (folder / rest).resolve()
+            if not self.path.is_file():
+                raise AudioError(f"cannot read {self.path}")
+            if scheme == "file" and not native_wav(self.path):
+                self.need("ffmpeg", "this file")
+        elif scheme in ("http", "https"):
+            if not rest.startswith("//") or len(spec) > URL_MAX or not printable(spec) or " " in spec:
+                raise AudioError("the address of a stream is an http:// or https:// URL without spaces; write other "
+                                 "characters as %XX")
+            if "@" in rest.split("/")[2]:
+                raise AudioError("an address with a user name or password is not taken")
+            self.kind = scheme
+            self.need("ffmpeg", "a stream")
+        elif scheme == "alsa":
+            if not re.fullmatch(r"[A-Za-z0-9_:,.=][A-Za-z0-9_:,.=-]{0,63}", rest):
+                raise AudioError("alsa: is followed by a device name, such as plughw:1,0 (arecord -L lists them)")
+            self.kind = scheme
+            self.need("arecord", "a sound card")
+        elif scheme == "rtp":
+            self.kind = scheme
+        else:
+            raise AudioError(f"{codec}:{scheme}: is not an input; use file:, http://, https://, alsa:, sdp: or rtp:")
+        self.value = spec
+
+    @staticmethod
+    def need(program: str, what: str) -> None:
+        if which(program) is None:
+            package = "alsa-utils" if program == "arecord" else program
+            raise AudioError(f"{what} needs the program {program} (package {package}), which is not installed")
+
+    def live(self) -> bool:
+        return self.kind != "file"
+
+    def encoder_lines(self, ident: int, run: Path) -> list:
+        """The dab_input settings of synwave-encoderd. Paths handed to a command go through a link of a plain name in
+        `run`, since its command line takes ASCII only."""
+        if self.kind == "file" and native_wav(self.path):
+            return [f"dab_input = file:{self.path}"]
+        if self.kind == "sdp":
+            return [f"dab_input = sdp:{self.path}"]
+        if self.kind == "alsa":
+            return [f"dab_input = {self.value}", "dab_input_format = s16", "dab_input_channels = 2"]
+        if self.kind == "rtp":
+            return [f"dab_input = {self.value}"]
+        pcm = ["dab_input_format = s16", "dab_input_channels = 2"]
+        if self.kind == "file":
+            suffix = self.path.suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,8}", self.path.suffix) else ""
+            link = run / f"audio_{ident}{suffix}"
+            run.mkdir(parents=True, exist_ok=True)
+            if link.is_symlink() or link.exists():
+                link.unlink()
+            try:
+                os.symlink(self.path, link)
+                name = link.name
+            except OSError:
+                name = str(self.path)
+                if not printable(name):
+                    raise AudioError(f"cannot make a link to {name}") from None
+            return [f"dab_input = command:{FFMPEG} -stream_loop -1 -i {shlex.quote('file:' + name)} {PCM}"] + pcm
+        playlist = self.value.split("?", 1)[0].lower().endswith(".m3u8")
+        if self.kind == "http" and not playlist:
+            # The encoder fetches it, which gives it the titles of the stream for the dynamic label.
+            return [f"dab_input = {self.value}",
+                    f"dab_input_decoder = {FFMPEG} -probesize 65536 -analyzeduration 1000000 -i pipe:0 {PCM}"] + pcm
+        options = (f"-protocol_whitelist {REMOTE_PROTOCOLS} -rw_timeout 15000000 -reconnect 1 -reconnect_streamed 1 "
+                   "-reconnect_delay_max 30")
+        lines = [f"dab_input = command:{FFMPEG} {options} -i {shlex.quote(self.value)} {PCM}"] + pcm
+        if not playlist:  # a continuous stream runs on the clock of its server; a playlist comes in pieces
+            lines += ["dab_input_drift = on", "dab_input_buffer_ms = 500"]
+        return lines
+
+
+class Watch:
+    """What the encoder of one audio source says about it, over time. `now` is a steady clock in seconds."""
+
+    def __init__(self, ident: int, source: AudioSource, now: float):
+        self.ident, self.source = ident, source
+        self.began = now
+        self.good = None  # when audio last arrived whole
+        self.seen = None  # (frames, starved frames) of the status before
+        self.state = "starting"
+
+    def lost(self, now: float) -> None:
+        """The encoder is not running."""
+        self.seen = None
+        self.good = None
+        self.began = now
+
+    def update(self, status, now: float) -> bool:
+        """True when the state changed."""
+        before = self.state
+        dab = status.get("dab") if isinstance(status, dict) else None
+        given = dab.get("input") if isinstance(dab, dict) else None
+        if not isinstance(given, dict):
+            self.state = "starting"
+            return self.state != before
+        frames, starved = status.get("frames"), given.get("starved_frames")
+        if not isinstance(frames, int) or not isinstance(starved, int):
+            return False
+        if self.seen is not None and frames > self.seen[0] and starved - self.seen[1] < (frames - self.seen[0]) / 2:
+            self.good = now
+        if self.seen is None or frames != self.seen[0]:
+            self.seen = (frames, starved)
+        level = dab.get("level")
+        if self.good is not None and now - self.good <= NO_AUDIO_AFTER_S:
+            self.state = "silent" if isinstance(level, dict) and level.get("silent") is True else "ok"
+        elif now - (self.good if self.good is not None else self.began) > (
+                NO_AUDIO_AFTER_S if self.good is not None else START_GRACE_S):
+            self.state = "no_audio"
+        return self.state != before
+
+    def report(self, status) -> dict:
+        dab = status.get("dab") if isinstance(status, dict) else None
+        dab = dab if isinstance(dab, dict) else {}
+        given = dab.get("input") if isinstance(dab.get("input"), dict) else {}
+        level = dab.get("level") if isinstance(dab.get("level"), dict) else None
+        return {"state": self.state if status is not None else "waiting", "restarts": given.get("restarts"),
+                "starved_frames": given.get("starved_frames"), "level": level if status is not None else None}
+
+    def message(self, status) -> str:
+        if self.state == "ok":
+            return f"sub-channel {self.ident}: audio from the {self.source.kind} input"
+        if self.state == "silent":
+            return f"sub-channel {self.ident}: the {self.source.kind} input is silent"
+        hint = {"file": "check the file", "alsa": "check the device (arecord -L)",
+                "http": "check the address; a server that moves to https needs the https:// address",
+                "https": "check the address"}.get(self.source.kind, "check that the stream is being sent")
+        return (f"sub-channel {self.ident}: no audio from the {self.source.kind} input, silence is coded in its place; "
+                f"{hint}. It is tried again by itself")
