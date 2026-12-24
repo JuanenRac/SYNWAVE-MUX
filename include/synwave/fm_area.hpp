@@ -110,7 +110,7 @@ public:
         const std::uint32_t count = load<std::uint32_t>(32);
         item.slot = count % kFmSlots;
         std::byte* slot = slot_memory(item.slot);
-        std::memcpy(slot + sizeof(QueueItem), samples, kFmBlockBytes);
+        std::memcpy(slot + kSlotDataOffset, samples, kFmBlockBytes);
         std::memcpy(slot, &item, sizeof(item));
         store<std::uint32_t>(32, count + 1, std::memory_order_release);
         return true;
@@ -124,7 +124,7 @@ public:
         const std::uint32_t count = load<std::uint32_t>(64);
         const std::byte* slot = slot_memory(count % kFmSlots);
         std::memcpy(&item, slot, sizeof(item));
-        std::memcpy(samples, slot + sizeof(QueueItem), kFmBlockBytes);
+        std::memcpy(samples, slot + kSlotDataOffset, kFmBlockBytes);
         store<std::uint32_t>(64, count + 1, std::memory_order_release);
         return true;
     }
@@ -180,6 +180,8 @@ private:
     void store(std::size_t offset, T value, std::memory_order order = std::memory_order_relaxed) {
         std::atomic_ref<T>(*reinterpret_cast<T*>(memory_ + offset)).store(value, order);
     }
+    static constexpr std::size_t kSlotDataOffset = sizeof(QueueItem);  // bytes: the samples follow the item
+
     std::byte* slot_memory(std::size_t slot) const { return memory_ + kFmAreaHeaderBytes + slot * kFmSlotBytes; }
 
     std::byte* memory_;
