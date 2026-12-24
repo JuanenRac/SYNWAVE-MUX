@@ -141,7 +141,8 @@ int test_network(const std::filesystem::path& dir) {
     save(dir / "mux.conf", kMultiplex);
     service::ServiceConfig c;
     CHECK(service::parse_service_config("multiplex_file = mux.conf\ninput.1 = tcp:127.0.0.1:39481\ninput.5 = udp:127.0.0.1:39482\n"
-                                        "edi_tcp_listen = 127.0.0.1:39483\nprebuffer_frames = 2\nbuffer_frames = 4\n",
+                                        "edi_tcp_listen = 127.0.0.1:39483\neti_tcp_listen = 127.0.0.1:39487\nprebuffer_frames = 2\n"
+                                        "buffer_frames = 4\n",
                                         c)
               .empty());
     service::Service s;
@@ -155,6 +156,10 @@ int test_network(const std::filesystem::path& dir) {
     CHECK(udp::detail::endpoint("127.0.0.1", 39483, to));
     const udp::Handle listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     CHECK(connect(listener, reinterpret_cast<const sockaddr*>(&to), sizeof(to)) == 0);
+
+    CHECK(udp::detail::endpoint("127.0.0.1", 39487, to));
+    const udp::Handle eti_listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    CHECK(connect(eti_listener, reinterpret_cast<const sockaddr*>(&to), sizeof(to)) == 0);
 
     edi::OutputConfig out;
     out.udp_enabled = true;
@@ -208,6 +213,26 @@ int test_network(const std::filesystem::path& dir) {
     CHECK(first.ok() && first.frame.sub_channels.size() == 2);
     CHECK(first.frame.sub_channels[0].data[0] == 12 && first.frame.sub_channels[1].data[0] == 50);
 
+    // Live ETI: the same eight frames, whole, with their time stamps.
+    CHECK(s.status(1700000001000).find("\"eti_tcp_clients\":1") != std::string::npos);
+    CHECK(net::detail::non_blocking(eti_listener));
+    Bytes live;
+    for (int i = 0; i < 100 && live.size() < 8 * dab::kEtiBytes; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::uint8_t buffer[4096];
+        long got = 0;
+        while ((got = net::detail::receive(eti_listener, buffer, sizeof(buffer))) > 0) {
+            live.insert(live.end(), buffer, buffer + got);
+        }
+    }
+    CHECK(live.size() == 8 * dab::kEtiBytes);
+    for (std::size_t i = 0; i < 8; ++i) {
+        const auto from = live.begin() + static_cast<std::ptrdiff_t>(i * dab::kEtiBytes);
+        dab::LogicalFrame frame;
+        CHECK(dab::read_eti_ni(Bytes(from, from + dab::kEtiBytes), frame) && frame.has_time && frame.count == i);
+    }
+
+    udp::detail::close_socket(eti_listener);
     udp::detail::close_socket(encoder);
     udp::detail::close_socket(listener);
     for (int i = 0; i < 3; ++i) {

@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Live ETI(NI) over TCP in `synwave-muxd` (`eti_tcp_listen`, off by default): every frame with its time stamp to up to 8 connected programs. Tried over the loopback address only.
+
 ### Fixed
 
 - ETI(NI): the time stamp (TIST) is written and read in its place after ETS 300 799, table C.2: one reserved byte `FF` and then the 24 bits of the stamp. It was written one byte early, so equipment following the standard would have read another instant.
