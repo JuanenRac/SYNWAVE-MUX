@@ -52,7 +52,9 @@ trap 'rm -rf "$BUILD"' EXIT
 cmake -S "$SOURCE" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$BUILD" --target synwave-muxd -j 2
 
-install -d -m 755 "$TARGET" "$SETTINGS"
+install -d -m 755 "$TARGET"
+# The settings folder of an installed server keeps the permissions it has.
+[ -d "$SETTINGS" ] || install -d -m 755 "$SETTINGS"
 install -m 755 "$BUILD/synwave-muxd" "$TARGET/"
 for name in synwave_stations.py station_audio.py station_model.py synwave_chain.py; do
     install -m 644 "$SOURCE/tools/$name" "$TARGET/"
