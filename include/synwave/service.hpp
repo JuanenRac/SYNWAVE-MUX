@@ -239,9 +239,14 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
     return std::string();
 }
 
-// The control file: one line for each announcement that is on, "cluster types sub-channel", for example "1 traffic,news 1".
-inline bool parse_control(std::string_view text, std::vector<fic::Switching>& out) {
+// The control file, one line for each thing that is on now: "cluster type sub-channel" for an announcement, for example
+// "1 traffic 1", and "pty SID code" for the programme type that follows what a service is playing, for example
+// "pty 4001 4". False, and `out` and `types` untouched, when a line is not one of them or the announcements are not allowed
+// together (ETSI TS 103 176, clause 7.2.5); the types of service and cluster are checked against the ensemble.
+inline bool parse_control(std::string_view text, const fic::Ensemble& ensemble, std::vector<fic::Switching>& out,
+                          std::map<std::uint32_t, unsigned>& types) {
     std::vector<fic::Switching> found;
+    std::map<std::uint32_t, unsigned> dynamic;
     std::istringstream lines{std::string(text)};
     std::string raw;
     while (std::getline(lines, raw)) {
@@ -250,16 +255,42 @@ inline bool parse_control(std::string_view text, std::vector<fic::Switching>& ou
             continue;
         }
         std::istringstream words{std::string(line)};
-        std::string types;
+        std::string first;
+        std::string second;
+        std::string third;
         std::string rest;
-        fic::Switching s;
-        if (!(words >> s.cluster >> types >> s.subchannel_id) || (words >> rest) || s.cluster < 1 || s.cluster > 254 ||
-            s.subchannel_id > 63 || !dab::parse_announcement_types(types, s.flags) || found.size() >= 8) {
+        if (!(words >> first >> second >> third) || (words >> rest)) {
             return false;
         }
+        unsigned long one = 0;
+        unsigned long two = 0;
+        if (first == "pty") {
+            if (!synwave::mux::detail::to_unsigned(second, 16, one) || !synwave::mux::detail::to_unsigned(third, 10, two) ||
+                two > 31) {
+                return false;
+            }
+            const fic::Service* service = fic::find_service(ensemble, static_cast<std::uint32_t>(one));
+            if (service == nullptr || service->programme_type < 0 ||
+                !dynamic.emplace(service->sid, static_cast<unsigned>(two)).second) {
+                return false;
+            }
+            continue;
+        }
+        fic::Switching s;
+        if (!synwave::mux::detail::to_unsigned(first, 10, one) || one > fic::kAlarmCluster ||
+            !synwave::mux::detail::to_unsigned(third, 10, two) || two > 63 ||
+            !dab::parse_announcement_types(second, s.flags) || found.size() >= 8) {
+            return false;
+        }
+        s.cluster = static_cast<unsigned>(one);
+        s.subchannel_id = static_cast<unsigned>(two);
         found.push_back(s);
     }
+    if (!fic::check_switching(ensemble, found).empty()) {
+        return false;
+    }
     out = std::move(found);
+    types = std::move(dynamic);
     return true;
 }
 
@@ -373,6 +404,7 @@ public:
         if (config.require_synced_clock && clock_probe_() != std::optional<bool>(true)) {
             return "the system clock is not synchronised (require_synced_clock)";
         }
+        ensemble_ = ensemble;
         inputs_.clear();
         for (const fic::SubChannel& s : ensemble.sub_channels) {
             auto input = std::make_unique<Input>();
@@ -477,7 +509,12 @@ public:
             feed(*input);
         }
         const std::int64_t frame_ms = next_frame_ms() + config_.tist_offset_ms;
-        multiplexer_.set_time(dab::date_time(next_frame_ms()));
+        // FIG 0/10 is only sent while the time of the multiplex can be trusted.
+        if (std::string_view(time_reference()) != "lost") {
+            multiplexer_.set_time(dab::date_time(next_frame_ms()));
+        } else {
+            multiplexer_.clear_time();
+        }
         if (!config_.control_file.empty() && frames_ % 42 == 0) {
             read_control();
         }
@@ -714,11 +751,13 @@ private:
     void read_control() {
         std::string text;
         std::vector<fic::Switching> active;
-        if (read_file(path(config_.control_file), text) && !parse_control(text, active)) {
+        std::map<std::uint32_t, unsigned> types;
+        if (read_file(path(config_.control_file), text) && !parse_control(text, ensemble_, active, types)) {
             ++control_errors_;  // a damaged file keeps what was on
             return;
         }
         multiplexer_.set_switching(active);  // no file: nothing is on
+        multiplexer_.set_programme_types(types);
     }
 
     void write(const dab::LogicalFrame& frame) {
@@ -774,6 +813,7 @@ private:
     ServiceConfig config_;
     std::string directory_;
     dab::Multiplexer multiplexer_;
+    fic::Ensemble ensemble_;  // of the multiplex, to check what the control file asks for
     dab::Modulator modulator_;
     std::vector<std::unique_ptr<Input>> inputs_;
     RollingFile eti_;
