@@ -121,6 +121,21 @@ The super frames that SYNWAVE-ENCODER makes by itself carry silent audio, so a p
 
 SIGINT or SIGTERM stops the service after the frame in hand; output files stay complete. The status file is one line of JSON, replaced in one step, so another program can read it at any moment. Example systemd units are next to the example settings in `docs/examples`.
 
+## The whole DAB chain as one service (simulation)
+
+`tools/synwave_chain.py` runs `synwave-muxd` and, for each sub-channel that needs one, a `synwave-encoderd` of SYNWAVE-ENCODER, which sends it EDI over the loopback address. It needs Python 3.9 or later, the two programs built and two files: `docs/examples/chain.conf` (sources, outputs, supervision) and the multiplex configuration.
+
+```sh
+python3 tools/synwave_chain.py --config docs/examples/chain.conf --check
+python3 tools/synwave_chain.py --config docs/examples/chain.conf
+```
+
+The programs have to be in the `PATH` or be named with `encoder_program` and `mux_program`. Each sub-channel takes `silence` (DAB+ super frames of silent audio with the dynamic label), `external:FILE` (DAB+ from an encoder of your own), `file:PATH` (bytes already coded, DAB+ or Layer II) or `none`. There is no audio codec here, so a tone cannot be a source. ETI and EDI go to the files and local network ports written with `mux.` keys.
+
+A program that ends, or whose frame count stands still, is started again, waiting longer each time in a row. The statistics file is JSON replaced in one step: `state` (`starting`, `running`, `degraded`, `stopped`), for each program its `pid`, `restarts`, `stalls` and `last_exit`, and the state of the multiplexer and of each encoder (`null` when a program has not written one). `origin` is `SIMULATED`: nothing is on air. SYNWAVE-SERVER has no way to receive these statistics yet.
+
+For systemd, see `docs/examples/synwave-chain.service`; it replaces `synwave-muxd.service`. It has not been installed on a CM5.
+
 ## FM signal engine (simulation)
 
 `synwave-signal-fm` turns a WAV file into blocks of 5 ms of FM composite. The blocks go through the shared memory area to a **simulated** FPGA on a virtual clock, and what that model would emit is written to a file. Nothing is transmitted, no device is driven and nothing here arms or sets RF.

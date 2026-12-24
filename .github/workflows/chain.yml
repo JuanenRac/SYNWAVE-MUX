@@ -1,0 +1,65 @@
+# =============================================================================
+# SYNWAVE - DAB chain service end to end
+# Copyright (C) 2026 JuanenRac (Electro Hobby 3D) <electrohobby3d@gmail.com>
+# GPL-3.0-or-later - see LICENSE
+# =============================================================================
+# Builds synwave-encoderd of SYNWAVE-ENCODER and the multiplexer of this repository, runs them under
+# tools/synwave_chain.py and reads the ETI and EDI back with SYNWAVE-TOOLS. Simulated data, no radio.
+
+name: Chain
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chain-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  end-to-end:
+    name: Encoder and multiplexer under the chain service
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out SYNWAVE-ENCODER
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: JuanenRac/SYNWAVE-ENCODER
+          path: chain-deps/encoder
+          persist-credentials: false
+
+      - name: Check out SYNWAVE-TOOLS
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: JuanenRac/SYNWAVE-TOOLS
+          path: chain-deps/tools
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Build the programs
+        run: |
+          cmake -S . -B "$RUNNER_TEMP/mux" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/mux" --target synwave-muxd
+          cmake -S chain-deps/encoder -B "$RUNNER_TEMP/encoder" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/encoder" --target synwave-encoderd synwave-dabframes
+
+      - name: Run the chain
+        run: |
+          python tests/e2e_chain.py --muxd "$RUNNER_TEMP/mux/synwave-muxd" \
+            --encoderd "$RUNNER_TEMP/encoder/synwave-encoderd" --dabframes "$RUNNER_TEMP/encoder/synwave-dabframes" \
+            --tools chain-deps/tools/src

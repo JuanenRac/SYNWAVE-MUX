@@ -103,3 +103,9 @@ if(NOT MSVC)
 endif()
 add_test(NAME signal_fm_example
          COMMAND synwave-signal-fm --config "${CMAKE_CURRENT_SOURCE_DIR}/docs/examples/signal_fm.conf" --check)
+
+# The chain service (tools/synwave_chain.py), against a stand-in for the programs. The workflow `Chain` runs it for real.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME test_chain COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_chain.py")
+endif()
