@@ -33,12 +33,15 @@ available() { apt-cache policy "$1" | grep -q 'Candidate: [0-9]'; }
 if ! available odr-audioenc; then
     echo "install_stations: adding the non-free part of Debian trixie for odr-audioenc"
     apt-get install -y --no-install-recommends debian-archive-keyring
-    cat > /etc/apt/sources.list.d/synwave-nonfree.sources <<'EOF'
+    # The same key file the system already names for Debian, or apt refuses to read the list.
+    KEYRING="$(sed -n 's/^Signed-By: *\([^ ]*debian-archive-keyring[^ ]*\)$/\1/p' /etc/apt/sources.list.d/*.sources 2>/dev/null | head -n 1)"
+    [ -n "$KEYRING" ] || KEYRING=/usr/share/keyrings/debian-archive-keyring.gpg
+    cat > /etc/apt/sources.list.d/synwave-nonfree.sources <<EOF
 Types: deb
 URIs: http://deb.debian.org/debian
 Suites: trixie
 Components: non-free
-Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+Signed-By: $KEYRING
 EOF
     apt-get update
 fi
