@@ -148,6 +148,9 @@ def receive(kind: str, path: Path, ident: int):
                          timeout=120)
     log = run.stderr.decode(errors="replace")
     pcm = array.array("f", run.stdout[: len(run.stdout) // 8 * 8])
+    if "16bit" in log:  # builds of the receiver differ in the samples they write
+        whole = array.array("h", run.stdout[: len(run.stdout) // 4 * 4])
+        pcm = array.array("f", (value / 32768.0 for value in whole))
     if "channels: 1," in log:  # the receiver writes one channel for mono Layer II
         both = array.array("f", bytes(8 * len(pcm)))
         both[0::2] = both[1::2] = pcm
