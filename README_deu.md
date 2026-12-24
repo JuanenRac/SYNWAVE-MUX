@@ -32,7 +32,7 @@ GPL-3.0-or-later - see LICENSE
 
 ---
 
-**Ehrlicher Stand:** Dieses Repository ist ein Grundgerüst. Umgesetzt ist nur, was unten aufgeführt ist, und nichts lief auf echter SYNWAVE-Hardware.
+**Ehrlicher Stand:** Dieses Repository ist in einer frühen Phase. Umgesetzt ist nur, was unten aufgeführt ist, und nichts lief auf echter SYNWAVE-Hardware.
 
 ---
 
@@ -41,7 +41,7 @@ GPL-3.0-or-later - see LICENSE
 | | |
 |---|---|
 | Version | `0.0.3` |
-| Reifegrad | Grundgerüst |
+| Reifegrad | Frühe Phase |
 | Technik | C++20 |
 | Ziel | Linux auf dem Rechenmodul |
 | Lizenz | GPL-3.0-or-later |
@@ -105,7 +105,7 @@ Eine Prüfung der geplanten Frequenz gegen die Zielbänder für FM und DAB, das 
 
 | Punkt | Stand |
 |---|---|
-| Grundgerüst, Tests und CI | 🟡 |
+| Struktur, Tests und CI | 🟡 |
 | Funktionen | 🟡 |
 | Prüfung auf echter Hardware | 🔴 |
 

@@ -19,5 +19,5 @@
   "parent": "SYNWAVE-CORE",
   "native_version": "0.0.3",
   "build": "cmake -S . -B build && cmake --build build && ctest --test-dir build",
-  "notes": "Repository skeleton. Check of a planned frequency against the FM and DAB target bands; tests. Nothing has run on SYNWAVE hardware."
+  "notes": "Frequency band check, FM composite and basic RDS models, EDI input, FIC generator and DAB multiplexer with ETI and EDI output, with host tests; nothing exchanged with other equipment. Nothing has run on SYNWAVE hardware."
 }
