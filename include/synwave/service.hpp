@@ -63,6 +63,7 @@ struct ServiceConfig {
     IqFormat iq_format = IqFormat::Cf32;
     std::uint32_t file_max_mb = 100;  // each output file; then it is renamed to *.1 and started again
     std::optional<Endpoint> edi_listen;
+    std::optional<Endpoint> eti_listen;  // live ETI(NI): each client gets the frames of 6144 bytes, one after another
     edi::OutputConfig output;  // UDP and PFT
     std::string status_file;
     std::uint32_t status_interval_ms = 1000;
@@ -173,6 +174,10 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
             Endpoint e;
             ok = detail::endpoint(value, e);
             c.edi_listen = e;
+        } else if (key == "eti_tcp_listen") {
+            Endpoint e;
+            ok = detail::endpoint(value, e);
+            c.eti_listen = e;
         } else if (key == "status_file") {
             c.status_file = value;
         } else if (key == "status_interval_ms") {
@@ -420,6 +425,9 @@ public:
         if (config.edi_listen && !fanout_.open(config.edi_listen->address, config.edi_listen->port)) {
             return "cannot listen on TCP port " + std::to_string(config.edi_listen->port);
         }
+        if (config.eti_listen && !eti_fanout_.open(config.eti_listen->address, config.eti_listen->port)) {
+            return "cannot listen on TCP port " + std::to_string(config.eti_listen->port);
+        }
         problem = sender_.open(config.output);
         if (!problem.empty()) {
             return problem;
@@ -553,7 +561,8 @@ public:
         out << "{\"service\":\"synwave-muxd\",\"frames\":" << frames_ << ",\"alarms\":" << alarms
             << ",\"clock_synchronised\":" << (synced ? (*synced ? "true" : "false") : "null") << ",\"time_reference\":\"" << time_reference() << "\",\"resyncs\":" << resyncs_
             << ",\"output_errors\":" << errors << ",\"tcp_clients\":" << fanout_.clients()
-            << ",\"tcp_clients_dropped\":" << fanout_.dropped() << ",\"control_errors\":" << control_errors_ << ",\"inputs\":["
+            << ",\"tcp_clients_dropped\":" << fanout_.dropped() << ",\"eti_tcp_clients\":" << eti_fanout_.clients()
+            << ",\"eti_tcp_clients_dropped\":" << eti_fanout_.dropped() << ",\"control_errors\":" << control_errors_ << ",\"inputs\":["
             << list.str() << "]}\n";
         return out.str();
     }
@@ -712,9 +721,10 @@ private:
     }
 
     void write(const dab::LogicalFrame& frame) {
-        if (!config_.eti_file.empty()) {
+        if (!config_.eti_file.empty() || config_.eti_listen) {
             const Bytes eti = dab::write_eti_ni(frame);
-            eti_.write(eti.data(), eti.size());
+            eti_.write(eti.data(), eti.size());  // does nothing without eti_file
+            eti_fanout_.send(eti);
         }
         if (!config_.edi_file.empty() || config_.edi_listen) {
             for (const Bytes& packet : stream_packetizer_->packetize(frame)) {
@@ -769,6 +779,7 @@ private:
     RollingFile edi_;
     RollingFile iq_;
     net::TcpFanout fanout_;
+    net::TcpFanout eti_fanout_;
     udp::Sender sender_;
     udp::Sender sender_second_;
     std::unique_ptr<edi::Packetizer> packetizer_;

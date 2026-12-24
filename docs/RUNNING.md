@@ -54,6 +54,10 @@ Besides the labels and the multiplex organisation, `multiplex.conf` can set:
 
 An announcement is switched on with `control_file`: one line for each, `cluster types sub-channel`, for example `1 traffic,news 1`. The file is read about once a second; removing the line ends the announcement (FIG 0/19).
 
+## Live ETI
+
+`eti_tcp_listen = ADDRESS:PORT` (off by default) sends every ETI(NI) frame, with its time stamp, to each program connected there (at most 8): 6144 bytes every 24 ms, the first byte of a connection being the first byte of a frame. A program that falls more than 1 MiB behind is disconnected; the state shows `eti_tcp_clients` and `eti_tcp_clients_dropped`. There is no authentication, so listen on the loopback address or on a network you trust. This is a TCP stream of this service, not a G.703 or V.11 line of ETS 300 799.
+
 ## Time stamps
 
 With `time_stamps = on` each frame carries the time (TIST in ETI, the time stamp of the DETI item in EDI). `tai_utc` is the difference between TAI and UTC in seconds, set by hand, so nothing needs the Internet. On Linux the service warns when the system clock is not synchronised, and `require_synced_clock = on` refuses to start then. A jump of the clock of more than a second moves the multiplex instead of sending a burst (`resyncs` in the state).
@@ -78,13 +82,14 @@ The host tests (`tests/test_sfn.cpp`) feed two sites over paths with different d
 
 ## Checking the output with other programs
 
-Set `eti_file`, `edi_file` or `iq_file` (or `edi_tcp_listen`), let the service run and stop it. These programs are not part of SYNWAVE and are not included; the lines below follow their usual options, so compare them with the version you have. None of these checks has been done yet.
+Set `eti_file`, `edi_file` or `iq_file` (or, to read while it runs, `edi_tcp_listen` or `eti_tcp_listen`), let the service run and stop it. These programs are not part of SYNWAVE and are not included; the lines below follow their usual options, so compare them with the version you have. None of these checks has been done yet.
 
 ```sh
 etisnoop -i out.eti                              # FIC contents, CRCs and repetition of the FIGs
 dablin -f eti out.eti                            # play a service from the ETI file
 dablin -f edi out.edi                            # the same from the EDI file
 nc 127.0.0.1 9100 | dablin -f edi                # live, with edi_tcp_listen
+nc 127.0.0.1 9101 | dablin -f eti                # live ETI, with eti_tcp_listen
 welle-cli -f out.iq -c 5A -p "Radio One"         # I/Q at 2.048 MS/s; choose the sample format welle-cli expects
 ```
 

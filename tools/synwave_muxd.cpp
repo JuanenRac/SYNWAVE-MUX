@@ -93,6 +93,7 @@ int main(int argc, char** argv) {
         std::string directory = std::filesystem::path(file).parent_path().string();
         if (check_only) {  // open nothing: no sockets, no output files
             config.edi_listen.reset();
+            config.eti_listen.reset();
             config.output.udp_enabled = false;
             config.eti_file.clear();
             config.edi_file.clear();
