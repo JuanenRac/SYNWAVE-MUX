@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.0.5] - Create and edit DAB multiplexes with level meters
+
 ### Multiplex editor of the streaming stations (`docs/STATIONS.md`)
 
 - The ensemble (label, short label, EId, ECC) is changed through the API and no longer only in the settings file.
