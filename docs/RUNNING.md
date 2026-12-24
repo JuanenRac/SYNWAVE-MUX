@@ -38,6 +38,26 @@ The framing follows the public specifications ETSI TS 102 821 (DCP: AF and PFT l
 | TCF files of the TAG items (without AF), multicast, IPv6, retransmission requests | not implemented |
 | Security or authentication of the stream | not implemented; use it on a network you trust |
 
+## Forwarding an EDI stream
+
+`synwave-ediforward` takes one EDI stream and sends it on, without the multiplexer. Every output is off until the settings turn it on.
+
+```sh
+build/synwave-ediforward --config docs/examples/ediforward.conf --check
+build/synwave-ediforward --config my-forward.conf
+```
+
+| Setting | What it does |
+|---|---|
+| `input = udp:ADDRESS:PORT` | takes AF packets or PFT fragments arriving there; `input2` adds a second path |
+| `input = tcp:ADDRESS:PORT` | connects to a program that serves AF packets, such as `edi_tcp_listen`, and connects again after a cut |
+| `input = tcp-listen:ADDRESS:PORT` | waits for one source to connect |
+| `udp_*`, `udp2_*`, `pft_*` | sends over UDP, with the same settings as the output of `synwave-muxd`; the PFT protection is made anew |
+| `tcp_listen = ADDRESS:PORT` | serves the AF packets to at most 8 programs |
+| `tcp_connect = ADDRESS:PORT` | pushes the AF packets to a server, and connects again after a cut |
+
+The AF packets go out byte for byte, so sequence numbers, FIC, time stamps and data stay those of the source. A packet with a wrong length or CRC is not forwarded (`rejected` in the status file). Settings that would send the stream back to its own input are refused; a loop through another computer or forwarder is not detected. What is sent over TCP while nothing is connected is lost, and a program that falls more than 1 MiB behind is disconnected. TCP carries AF packets only, not PFT fragments. There is no authentication; use it on a network you trust. It has been tried on the loopback address only.
+
 ## Signalling
 
 Besides the labels and the multiplex organisation, `multiplex.conf` can set:

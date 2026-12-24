@@ -60,6 +60,10 @@ Limits: no transmitter identification (TII), no time stamps for single-frequency
 
 `synwave-muxd` (`include/synwave/service.hpp`) runs the multiplexer continuously: inputs by file, TCP or UDP, outputs to files and the network, time stamps and service information. It is described in `docs/RUNNING.md`.
 
+## Forwarding
+
+`synwave-ediforward` (`include/synwave/edi_forward.hpp`) takes an EDI stream from UDP or TCP and sends the same AF packets on over UDP, with or without PFT, and over TCP. Every output is off until the settings turn it on (see `docs/RUNNING.md`).
+
 ## Today
 
 A check of the planned frequency against the FM and DAB target bands, the FM composite model and the basic RDS generator, the EDI input reader, the DAB FIC generator, a multiplexer with ETI and EDI output, the PFT layer, the configuration text of the multiplex and a reference model of the channel coding and OFDM, in C++, with host tests. A service connects the multiplexer to sources by file or network, with time stamps and optional service information. The multiplexer has no packet data and no linking. Nothing has been exchanged with other equipment. EDI can also go over two network paths, joined at the input, with loss statistics and fault injection for the tests; tried on the host and over the loopback address only. A single frequency network and the loss of the time reference are simulated too, on a host only; nothing is emitted.
