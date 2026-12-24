@@ -53,7 +53,8 @@ class Radio(BaseHTTPRequestHandler):
         if self.path in DOWN:
             self.send_error(404)
             return
-        sound = self.sounds[int(number)]
+        number = int(number)  # it goes into a header of the answer
+        sound = self.sounds[number]
         self.send_response(200)
         self.send_header("Content-Type", "audio/mpeg")
         self.send_header("icy-name", f"Test stream {number}")
