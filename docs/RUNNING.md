@@ -147,6 +147,24 @@ For systemd, see `docs/examples/synwave-chain.service`; it replaces `synwave-mux
 
 The unit runs with `DynamicUser`, whose state directory other users cannot enter. For another program to read the statistics, set `statistics_file = /run/synwave-chain/statistics.json` in the settings of the service; the unit creates that folder.
 
+### Applying a new multiplex configuration
+
+Off unless the settings of the chain name `apply_file`. SYNWAVE-SERVER on the same computer writes that file when an engineer applies a multiplex from SYNWAVE-STUDIO; this service only reads it, so make its folder writable by the user of the server and by nobody else: whoever writes there changes the multiplex. It is one JSON object, replaced in one step:
+
+```json
+{"service": "synwave-apply", "request_id": "1", "action": "apply", "created": "2030-01-01T00:00:00Z", "multiplex": "[ensemble]..."}
+```
+
+| Step | What happens |
+|---|---|
+| New request | Taken once, and only when `created` is less than a minute from the clock of the service. |
+| Check | `synwave-muxd` and the encoders check the new text with `--check`, and every `source.N` must still have its sub-channel. A refusal changes nothing and restarts nothing. |
+| Trial | The programs are started again with it, which stops the outputs for a moment. It is kept when the multiplexer and the encoders count frames within `apply_trial_ms` with none of them ending. |
+| Failure | Otherwise the one before is started again. |
+| `"action": "revert"` | The same, with the configuration that ran before the last one kept. |
+
+The statistics file then has an `apply` object: `request_id`, `action`, `state` (`idle`, `applying`, `applied`, `rejected`, `rolled_back`), `detail`, `revision` (SHA-256 of the multiplex in use) and `can_revert`. The file in `multiplex_file` is never written: what is applied is kept in `data_dir/applied` and used after a restart, until that file is changed by hand. The new configuration is a restart of software on a computer, not a reconfiguration of a transmitting ensemble (no change is announced in FIG 0/0 ahead of time). Tried over the loopback address only; nothing has run on a CM5.
+
 ## FM signal engine (simulation)
 
 `synwave-signal-fm` turns a WAV file into blocks of 5 ms of FM composite. The blocks go through the shared memory area to a **simulated** FPGA on a virtual clock, and what that model would emit is written to a file. Nothing is transmitted, no device is driven and nothing here arms or sets RF.
