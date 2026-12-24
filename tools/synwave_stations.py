@@ -339,10 +339,12 @@ class Channel:
 
     def alarms(self, mux_state) -> list:
         found = []
-        if self.on_air == "silence" and (self.selector.failed_round or not self.selector.sources):
+        # The source of this moment, as the status reports it; self.on_air is only what was last written in the events.
+        on_air = self.selector.on_air
+        if on_air == "silence" and (self.selector.failed_round or not self.selector.sources):
             found.append({"code": "SILENCE", "severity": "critical"})
-        elif self.on_air in ("backup", "file"):
-            found.append({"code": self.on_air.upper(), "severity": "warning"})
+        elif on_air in ("backup", "file"):
+            found.append({"code": on_air.upper(), "severity": "warning"})
         if self.selector.dead_air:
             found.append({"code": "DEAD_AIR", "severity": "warning"})
         if self.encoder is not None and not self.encoder.running():

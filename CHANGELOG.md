@@ -4,6 +4,7 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+- Streaming stations: the alarms name the source that plays at that moment; just after a change of source the report could lack the backup or fallback warning.
 ### Added
 
 - Streaming stations into a DAB+ multiplex (`tools/synwave_stations.py`, guide in `docs/STATIONS.md`): each station has a stream, a backup address and a fallback file, loudness levelling, level meters, its title as dynamic label and its logo as slide, is encoded with ODR-AudioEnc and ODR-PadEnc (installed by the user, not part of this repository) and multiplexed to ETI and EDI. A loopback API adds, changes and removes stations and gives the levels and the audio of each one, also on the audio output of the computer. No radio output.

@@ -290,6 +290,16 @@ class Api(unittest.TestCase):
                      "mux.eti_tcp_listen = 127.0.0.1:9101"):
             self.assertIn(line, settings)
 
+    def test_the_alarms_name_the_source_of_this_moment(self):
+        self.ask("POST", "/stations", {"name": "One", "url": "http://127.0.0.1:1/a", "backup_url": "http://127.0.0.1:1/b"})
+        channel = self.service.channels[1]
+        with self.service.lock:
+            # The backup sounds, and the event of the change is not written yet.
+            channel.selector.index, channel.selector.decoder = 1, channel.selector._open(1)
+            channel.selector.got_audio, channel.on_air = True, "silence"
+            codes = [alarm["code"] for alarm in channel.alarms("ok")]
+        self.assertIn("BACKUP", codes)
+
 
 if __name__ == "__main__":
     unittest.main()
