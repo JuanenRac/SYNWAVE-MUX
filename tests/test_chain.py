@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import sys
 import tempfile
 import time
 import unittest
+import wave
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -72,7 +75,7 @@ class Bench(unittest.TestCase):
         program = self.folder / "stand_in.py"
         text = ["multiplex_file = multiplex.conf", f"encoder_program = {program}", f"mux_program = {program}",
                 "data_dir = out", "restart_delay_ms = 100", f"stall_timeout_ms = {stall_ms}", *lines]
-        (self.folder / "chain.conf").write_text("\n".join(text) + "\n")
+        (self.folder / "chain.conf").write_text("\n".join(text) + "\n", encoding="utf-8")
         return chain.Config(self.folder / "chain.conf")
 
     def wait_for(self, condition, what, seconds=20):
@@ -101,8 +104,8 @@ class ChainTest(Bench):
         self.assertEqual(config.encoder_ids(), [1])
 
     def test_refused_settings(self):
-        for line, words in (("source.1 = tone", "no audio codec"), ("source.1 = radio", "a source is"),
-                            ("source.5 = silence", "DAB+ only"), ("source.9 = none", "not in the multiplex"),
+        for line, words in (("source.1 = tone", "a tone cannot be"), ("source.1 = radio", "a source is"),
+                            ("source.5 = silence", "carries DAB audio"), ("source.9 = none", "not in the multiplex"),
                             ("pad_file.1 = pad.conf", "go with source"), ("mux.input.1 = silence", "set by this service"),
                             ("mux.pace = fast", "set by this service"), ("stall_timeout_ms = 1", "must be from"),
                             ("colour = blue", "unknown key")):
@@ -178,6 +181,121 @@ class ChainTest(Bench):
         self.assertIsNone(mux.process)
         self.assertTrue(self.running.publish("stopped"))
         self.assertEqual(json.loads((self.folder / "out" / "statistics.json").read_text())["state"], "stopped")
+
+
+def wav(path: Path, rate: int = 48000, channels: int = 2) -> None:
+    with wave.open(str(path), "wb") as sound:
+        sound.setnchannels(channels)
+        sound.setsampwidth(2)
+        sound.setframerate(rate)
+        sound.writeframes(bytes(2 * channels * 480))
+
+
+class AudioSourceTest(Bench):
+    """The aac: and mp2: sources. The programs they need are taken as installed."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(chain.chain_audio, "which", lambda program: f"/usr/bin/{program}")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        wav(self.folder / "native.wav")
+        wav(self.folder / "other.wav", rate=44100)
+        (self.folder / "m\u00fasica.mp3").write_bytes(b"ID3")
+
+    def encoder(self, *lines) -> str:
+        return self.config(*lines).encoder_text(1, self.folder / "run")
+
+    def test_a_wav_file_the_encoder_reads(self):
+        text = self.encoder("source.1 = aac:file:native.wav", "channel_mode.1 = parametric_stereo", "sbr.1 = on",
+                            "silence_after_s.1 = 0", "pad_file.1 = pad.conf")
+        for line in ("source = aac\n", f"dab_input = file:{self.folder / 'native.wav'}\n", "sbr = on\n",
+                     "channel_mode = parametric_stereo\n", "silence_after_s = 0\n", "pad_file = "):
+            self.assertIn(line, text)
+        self.assertNotIn("command:", text)
+
+    def test_any_other_file_goes_through_ffmpeg_by_a_plain_name(self):
+        text = self.encoder("source.1 = aac:file:other.wav")
+        self.assertIn("dab_input = command:exec ffmpeg ", text)
+        self.assertIn("-stream_loop -1 -i file:audio_1.wav ", text)
+        text = self.encoder("source.1 = aac:file:m\u00fasica.mp3")
+        command = next(line for line in text.splitlines() if line.startswith("dab_input = "))
+        if os.name == "posix":
+            self.assertTrue(command.isascii(), command)
+            self.assertEqual((self.folder / "run" / "audio_1.mp3").resolve(), (self.folder / "m\u00fasica.mp3").resolve())
+
+    def test_streams_sound_card_and_rtp(self):
+        text = self.encoder("source.1 = aac:http://radio.example:8000/live?a=1&b=2")
+        self.assertIn("dab_input = http://radio.example:8000/live?a=1&b=2\n", text)
+        self.assertIn("dab_input_decoder = exec ffmpeg ", text)
+        text = self.encoder("source.1 = aac:https://radio.example/live?a=1&b=2")
+        self.assertIn("-i 'https://radio.example/live?a=1&b=2' ", text)
+        self.assertIn("-reconnect 1", text)
+        self.assertIn("dab_input_drift = on\n", text)
+        text = self.encoder("source.1 = aac:http://radio.example/live.m3u8")
+        self.assertIn("dab_input = command:", text)
+        self.assertNotIn("dab_input_drift", text)
+        self.assertIn("dab_input = alsa:plughw:1,0\n", self.encoder("source.1 = aac:alsa:plughw:1,0"))
+        self.assertIn("dab_input = rtp:239.1.1.1:5004\n", self.encoder("source.1 = aac:rtp:239.1.1.1:5004"))
+
+    def test_mp2_needs_a_dab_component(self):
+        config = self.config("source.5 = mp2:file:native.wav", "channel_mode.5 = dual_mono")
+        text = config.encoder_text(5, self.folder / "run")
+        self.assertIn("source = mp2\n", text)
+        self.assertIn("channel_mode = dual_mono\n", text)
+        self.assertEqual(config.encoder_ids(), [5])
+        self.assertIn("input.5 = tcp:127.0.0.1:9006", config.mux_text(self.folder))
+
+    def test_refused(self):
+        for line, words in (("source.5 = aac:file:native.wav", "use mp2"), ("source.1 = mp2:file:native.wav", "use aac"),
+                            ("source.1 = aac:file:missing.wav", "cannot read"), ("source.1 = aac:", "a source is"),
+                            ("source.1 = aac:native.wav", "is followed by"), ("source.1 = aac:command:ls", "is not an input"),
+                            ("source.1 = aac:https://user:secret@radio.example/live", "user name or password"),
+                            ("source.1 = aac:https://radio.example/a b", "without spaces"),
+                            ("source.1 = aac:alsa:-d", "device name"), ("sbr.1 = on", "goes with source"),
+                            ("silence_after_s.1 = 9", "goes with source")):
+            with self.subTest(line=line), self.assertRaisesRegex(chain.ConfigError, words):
+                self.config(line)
+
+    def test_a_missing_program_is_said(self):
+        with mock.patch.object(chain.chain_audio, "which", lambda program: None):
+            with self.assertRaisesRegex(chain.ConfigError, "needs the program ffmpeg"):
+                self.config("source.1 = aac:https://radio.example/live")
+            with self.assertRaisesRegex(chain.ConfigError, "package alsa-utils"):
+                self.config("source.1 = aac:alsa:default")
+            self.config("source.1 = aac:file:native.wav")  # the encoder reads this one by itself
+
+    def test_statistics_and_audio_state(self):
+        config = self.config("source.1 = aac:file:native.wav", "channel_mode.1 = mono")
+        self.running = chain.Chain(config)
+        report = self.running.statistics()["sources"][0]
+        self.assertEqual((report["source"], report["codec"], report["input"], report["channel_mode"]),
+                         ("external", "aac", "file", "mono"))
+        self.assertEqual(report["audio"], {"state": "waiting", "restarts": None, "starved_frames": None, "level": None})
+        self.assertNotIn("native.wav", json.dumps(self.running.statistics()["sources"]))
+
+    def test_watch(self):
+        source = self.config("source.1 = aac:https://radio.example/live").audio_sources()[1]
+        watch = chain.chain_audio.Watch(1, source, 0.0)
+
+        def status(frames, starved, silent=False):
+            return {"frames": frames, "dab": {"input": {"starved_frames": starved, "restarts": 0}, "level": {"silent": silent}}}
+
+        watch.update(status(20, 20), 0.5)
+        self.assertEqual(watch.state, "starting")
+        watch.update(status(500, 500), 12.0)
+        self.assertEqual(watch.state, "no_audio")
+        self.assertIn("https input", watch.message(status(500, 500)))
+        watch.update(status(520, 501), 12.5)
+        self.assertEqual(watch.state, "ok")
+        watch.update(status(540, 501, silent=True), 13.0)
+        self.assertEqual(watch.state, "silent")
+        watch.update(status(560, 521, silent=True), 14.0)
+        self.assertEqual(watch.state, "silent")  # a short gap changes nothing
+        watch.update(status(800, 761), 17.0)
+        self.assertEqual(watch.state, "no_audio")
+        watch.lost(18.0)
+        self.assertEqual(watch.report(None)["state"], "waiting")
 
 
 class ApplyTest(Bench):

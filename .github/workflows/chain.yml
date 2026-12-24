@@ -63,3 +63,38 @@ jobs:
           python tests/e2e_chain.py --muxd "$RUNNER_TEMP/mux/synwave-muxd" \
             --encoderd "$RUNNER_TEMP/encoder/synwave-encoderd" --dabframes "$RUNNER_TEMP/encoder/synwave-dabframes" \
             --tools chain-deps/tools/src
+
+  real-audio:
+    name: Real audio from files and streams (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out SYNWAVE-ENCODER
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: JuanenRac/SYNWAVE-ENCODER
+          path: chain-deps/encoder
+          persist-credentials: false
+
+      - name: Check out SYNWAVE-TOOLS
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: JuanenRac/SYNWAVE-TOOLS
+          path: chain-deps/tools
+          persist-credentials: false
+
+      - name: Install and receive in Debian trixie
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work debian:trixie bash -c '
+            set -e
+            sh tools/install_chain.sh --encoder chain-deps/encoder --no-service
+            apt-get install -y --no-install-recommends dablin openssl
+            python3 -B tests/e2e_audio.py --muxd /opt/synwave/dab/synwave-muxd \
+              --encoderd /opt/synwave/encoder/synwave-encoderd --chain /opt/synwave/dab/synwave_chain.py \
+              --tools chain-deps/tools/src
+          '

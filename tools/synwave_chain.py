@@ -11,8 +11,9 @@
 It writes the settings of both programs from one file and the multiplex configuration, starts them, starts again any that
 ends or stops counting frames, and writes what they report to one statistics file. With apply_file set (off by default) it
 also takes a new multiplex configuration from that file: it is checked first, the programs are started again with it, and
-the one before comes back when they do not run. It needs Python 3.9 or later and nothing else. No audio is coded here,
-nothing is transmitted and no device is driven. See docs/RUNNING.md.
+the one before comes back when they do not run. A source `aac:` or `mp2:` is real audio (a file, a stream, a sound card)
+that synwave-encoderd codes, with ffmpeg where needed (tools/chain_audio.py). It needs Python 3.9 or later. Nothing is
+coded here, nothing is transmitted and no radio is driven. See docs/RUNNING.md.
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -31,9 +33,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import chain_audio  # noqa: E402
 import chain_network  # noqa: E402
 
-SCHEMA_VERSION = "1.2"
+SCHEMA_VERSION = "1.3"
 STATUS_MS = 500  # how often the programs write their state
 STABLE_S = 60.0  # running this long, the next restart waits the first delay again
 STOP_WAIT_S = 5.0
@@ -50,6 +53,8 @@ DETAIL_MAX = 200
 NETWORK_SOURCES = ("tcp", "udp", "zmq")
 # channel_mode of synwave-encoderd; which of them a source and a bit rate can take is for that program to say (--check).
 CHANNEL_MODES = ("auto", "mono", "stereo", "joint_stereo", "dual_mono", "parametric_stereo")
+# Sources that a synwave-encoderd of this service feeds.
+CODED_SOURCES = ("silence", "external") + chain_audio.CODECS
 
 
 class ConfigError(Exception):
@@ -128,6 +133,8 @@ class Config:
         self.pad_files: dict = {}
         self.slides_dirs: dict = {}
         self.channel_modes: dict = {}
+        self.sbr: dict = {}
+        self.silence_after: dict = {}
         self.mux_settings: dict = {}
         try:
             text = path.read_text(encoding="utf-8")
@@ -155,9 +162,18 @@ class Config:
                 if not value.isdigit() or not low <= int(value) <= high:
                     raise ConfigError(where + f"{key} must be from {low} to {high}")
                 self.numbers[key] = int(value)
-            elif dot and name in ("source", "pad_file", "slides_dir", "channel_mode") and rest.isdigit() and int(rest) <= 63 and value:
+            elif (dot and name in ("source", "pad_file", "slides_dir", "channel_mode", "sbr", "silence_after_s")
+                  and rest.isdigit() and int(rest) <= 63 and value):
                 ident = int(rest)
-                if name == "channel_mode":
+                if name == "sbr":
+                    if value not in ("on", "off"):
+                        raise ConfigError(where + f"{key} is on or off")
+                    self.sbr[ident] = value
+                elif name == "silence_after_s":
+                    if not value.isdigit() or int(value) > 3600:
+                        raise ConfigError(where + f"{key} must be from 0 to 3600")
+                    self.silence_after[ident] = int(value)
+                elif name == "channel_mode":
                     if value not in CHANNEL_MODES:
                         raise ConfigError(where + f"{key} is one of " + ", ".join(CHANNEL_MODES))
                     self.channel_modes[ident] = value
@@ -201,14 +217,20 @@ class Config:
         if value in ("silence", "none"):
             return value, None
         kind, colon, name = value.partition(":")
+        if colon and name and kind in chain_audio.CODECS:
+            try:
+                return kind, chain_audio.AudioSource(kind, name, self.folder)
+            except chain_audio.AudioError as error:
+                raise ConfigError(where + str(error)) from error
         if colon and name and kind in ("file", "external"):
             return kind, self.input_path(name)
         if colon and name and kind in NETWORK_SOURCES:
             return kind, name  # synwave-muxd checks the address and the port
         if kind == "tone":
-            raise ConfigError(where + "a tone cannot be a source: there is no audio codec here. Use file:PATH with coded "
-                              "audio, or external:FILE with an encoder of your own")
-        raise ConfigError(where + "a source is silence, external:FILE, tcp:ADDRESS:PORT, udp:ADDRESS:PORT, zmq:ADDRESS:PORT, file:PATH or none")
+            raise ConfigError(where + "a tone cannot be a source: use aac:file:PATH or mp2:file:PATH with a recording of "
+                              "one, or external:FILE with an encoder of your own")
+        raise ConfigError(where + "a source is silence, aac:INPUT, mp2:INPUT, external:FILE, tcp:ADDRESS:PORT, "
+                          "udp:ADDRESS:PORT, zmq:ADDRESS:PORT, file:PATH or none")
 
     def check_sources(self) -> None:
         try:
@@ -218,16 +240,25 @@ class Config:
         self.multiplex_text = text
         self.sub_channels = multiplex_sub_channels(text)
         self.ensemble = multiplex_ensemble(text)
-        for ident in sorted(set(self.sources) | set(self.pad_files) | set(self.slides_dirs) | set(self.channel_modes)):
+        named = (set(self.sources) | set(self.pad_files) | set(self.slides_dirs) | set(self.channel_modes) | set(self.sbr)
+                 | set(self.silence_after))
+        for ident in sorted(named):
             if ident not in self.sub_channels:
                 raise ConfigError(f"sub-channel {ident} is not in the multiplex configuration")
             kind = self.sources.get(ident, ("none", None))[0]
-            if kind in ("silence", "external") and "dab" in self.sub_channels[ident]["types"]:
-                raise ConfigError(f"source.{ident}: synwave-encoderd makes DAB+ only, and this sub-channel carries DAB audio")
-            if ident in self.channel_modes and kind not in ("silence", "external"):
-                raise ConfigError(f"channel_mode.{ident} goes with a source that synwave-encoderd codes: silence or external:FILE")
-            if (ident in self.pad_files or ident in self.slides_dirs) and kind != "silence":
-                raise ConfigError(f"pad_file.{ident} and slides_dir.{ident} go with source.{ident} = silence")
+            if kind in ("silence", "external", "aac") and "dab" in self.sub_channels[ident]["types"]:
+                raise ConfigError(f"source.{ident}: {kind} makes DAB+, and this sub-channel carries DAB audio (use mp2:)")
+            if kind == "mp2" and "dab+" in self.sub_channels[ident]["types"]:
+                raise ConfigError(f"source.{ident}: mp2 makes DAB audio, and this sub-channel carries DAB+ (use aac:)")
+            if ident in self.channel_modes and kind not in CODED_SOURCES:
+                raise ConfigError(f"channel_mode.{ident} goes with a source that synwave-encoderd codes: silence, aac:, mp2: "
+                                  "or external:FILE")
+            if (ident in self.pad_files or ident in self.slides_dirs) and kind not in ("silence",) + chain_audio.CODECS:
+                raise ConfigError(f"pad_file.{ident} and slides_dir.{ident} go with source.{ident} = silence, aac: or mp2:")
+            if ident in self.sbr and kind != "aac":
+                raise ConfigError(f"sbr.{ident} goes with source.{ident} = aac:")
+            if ident in self.silence_after and kind not in chain_audio.CODECS:
+                raise ConfigError(f"silence_after_s.{ident} goes with source.{ident} = aac: or mp2:")
         taken = {str(self.numbers["encoder_port_base"] + ident): ident for ident in self.encoder_ids()}
         for ident, (kind, name) in sorted(self.sources.items()):
             if kind in ("tcp", "zmq") and name.rpartition(":")[2] in taken:
@@ -240,7 +271,10 @@ class Config:
                 raise ConfigError(f"source.{ident}: ZeroMQ is off; set mux.zmq_enabled = on")
 
     def encoder_ids(self) -> list:
-        return sorted(ident for ident, (kind, _) in self.sources.items() if kind in ("silence", "external"))
+        return sorted(ident for ident, (kind, _) in self.sources.items() if kind in CODED_SOURCES)
+
+    def audio_sources(self) -> dict:
+        return {ident: source for ident, (kind, source) in sorted(self.sources.items()) if kind in chain_audio.CODECS}
 
     def mux_text(self, run: Path) -> str:
         lines = [f"multiplex_file = {self.multiplex_file}", f"status_file = {run / 'mux_status.json'}",
@@ -248,7 +282,7 @@ class Config:
         for ident, (kind, name) in sorted(self.sources.items()):
             if kind == "file":
                 lines.append(f"input.{ident} = file:{name}")
-            elif kind in ("silence", "external"):
+            elif kind in CODED_SOURCES:
                 lines.append(f"input.{ident} = tcp:127.0.0.1:{self.numbers['encoder_port_base'] + ident}")
             elif kind in NETWORK_SOURCES:
                 lines.append(f"input.{ident} = {kind}:{name}")
@@ -262,6 +296,15 @@ class Config:
                  f"status_file = {run / f'encoder_{ident}_status.json'}", f"status_interval_ms = {STATUS_MS}"]
         if kind == "external":
             lines.append(f"external_file = {name}")
+        if kind in chain_audio.CODECS:
+            try:
+                lines += name.encoder_lines(ident, run)
+            except (chain_audio.AudioError, OSError) as error:
+                raise ConfigError(f"source.{ident}: {error}") from error
+        if ident in self.sbr:
+            lines.append(f"sbr = {self.sbr[ident]}")
+        if ident in self.silence_after:
+            lines.append(f"silence_after_s = {self.silence_after[ident]}")
         if ident in self.channel_modes:
             lines.append(f"channel_mode = {self.channel_modes[ident]}")
         if ident in self.pad_files:
@@ -271,8 +314,21 @@ class Config:
         return "\n".join(lines) + "\n"
 
 
+def find_program(program: str) -> str:
+    """A program named without a folder that is not in the PATH is looked for where the installers put it: beside this
+    script (/opt/synwave/dab) and in the folder of the encoder next to it (/opt/synwave/encoder)."""
+    if os.sep in program or "/" in program or shutil.which(program):
+        return program
+    here = Path(__file__).resolve().parent
+    for folder in (here, here.parent / "encoder"):
+        found = folder / program
+        if found.is_file() and os.access(found, os.X_OK):
+            return str(found)
+    return program
+
+
 def command(program: str) -> list:
-    return [sys.executable, program] if program.endswith(".py") else [program]
+    return [sys.executable, program] if program.endswith(".py") else [find_program(program)]
 
 
 def write_settings(config: Config, run: Path) -> list:
@@ -290,7 +346,11 @@ def write_settings(config: Config, run: Path) -> list:
 def check(config: Config) -> str:
     """Asks each program to check its settings, without sockets or outputs. An empty string when all accept them."""
     with tempfile.TemporaryDirectory() as folder:
-        for name, program, settings, _ in write_settings(config, Path(folder)):
+        try:
+            children = write_settings(config, Path(folder))
+        except ConfigError as error:
+            return str(error)
+        for name, program, settings, _ in children:
             try:
                 done = subprocess.run(command(program) + ["--config", str(settings), "--check"], capture_output=True,
                                       text=True, errors="replace", timeout=30)
@@ -409,11 +469,22 @@ class Chain:
                                numbers["stall_timeout_ms"] / 1000.0)
                          for name, program, settings, status in write_settings(config, config.data_dir / "run")]
         self.began = time.monotonic()
+        self.watches = {ident: chain_audio.Watch(ident, source, self.began)
+                        for ident, source in config.audio_sources().items()}
         self.apply = None  # the Applier of apply_file, when there is one
 
     def supervise(self) -> None:
         for child in self.children:  # the multiplexer first, so that it listens when the encoders connect
             child.supervise(time.monotonic())
+        now = time.monotonic()
+        for child in self.children[1:]:
+            watch = self.watches.get(int(child.name.split("-")[1]))
+            if watch is None:
+                continue
+            if child.process is None:
+                watch.lost(now)
+            elif child.status is not None and watch.update(child.status, now) and watch.state != "starting":
+                print(f"synwave-chain: {watch.message(child.status)}", file=sys.stderr)
 
     def ensemble(self) -> dict:
         if self.config.network["watch_multiplex"] and not (self.children[0].status or {}).get("multiplex_refused"):
@@ -427,7 +498,8 @@ class Chain:
         mux = self.children[0].status
         if state is None:
             healthy = all(child.process is not None and child.status is not None for child in self.children)
-            state = "running" if healthy and mux.get("alarms") == 0 else "degraded"
+            no_audio = any(watch.state == "no_audio" for watch in self.watches.values())
+            state = "running" if healthy and mux.get("alarms") == 0 and not no_audio else "degraded"
             if not healthy and now - self.began < 3:
                 state = "starting"
         encoders = [{"subchannel": int(child.name.split("-")[1]), "status": child.status} for child in self.children[1:]]
@@ -440,11 +512,20 @@ class Chain:
                 # As configured when the service started; read again when the multiplexer takes changes while it runs.
                 "ensemble": self.ensemble(), "network": self.config.network,
                 # An encoder that sends EDI over the network is an external one too.
-                "sources": [{"subchannel": ident, "source": "external" if kind in NETWORK_SOURCES else kind,
-                             "bitrate_kbps": self.config.sub_channels[ident]["bitrate"] or None,
-                             **({"channel_mode": self.config.channel_modes[ident]} if ident in self.config.channel_modes else {})}
-                            for ident, (kind, _) in sorted(self.config.sources.items())],
+                # Audio coded by this service says "external" too (coded outside the multiplexer), with "codec" and "input".
+                "sources": [self.source_report(ident, kind) for ident, (kind, _) in sorted(self.config.sources.items())],
                 "processes": [child.report(now) for child in self.children], "mux": mux, "encoders": encoders}
+
+    def source_report(self, ident: int, kind: str) -> dict:
+        report = {"subchannel": ident, "source": "external" if kind in NETWORK_SOURCES + chain_audio.CODECS else kind,
+                  "bitrate_kbps": self.config.sub_channels[ident]["bitrate"] or None}
+        if ident in self.config.channel_modes:
+            report["channel_mode"] = self.config.channel_modes[ident]
+        watch = self.watches.get(ident)
+        if watch is not None:
+            child = next(child for child in self.children[1:] if child.name == f"encoder-{ident}")
+            report.update({"codec": kind, "input": watch.source.kind, "audio": watch.report(child.status)})
+        return report
 
     def publish(self, state=None) -> bool:
         target = self.config.statistics_file
