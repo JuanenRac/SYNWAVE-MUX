@@ -217,6 +217,30 @@ class Parts(unittest.TestCase):
         config.update(encoder="custom", encoder_command="mine --rate {bitrate} --to {port}")
         self.assertEqual(stations.encoder_commands(config, item, Path("run")), (["mine", "--rate", "96", "--to", "9003"], None))
 
+    def test_sbr_is_off_as_shipped_and_reaches_an_encoder_that_can_take_it(self):
+        config = dict(stations.DEFAULTS)
+        off = model.station({"name": "One", "url": "http://radio.example/a"}, 1)
+        on = model.station({"name": "One", "url": "http://radio.example/a", "sbr": True}, 1)
+        self.assertIs(off["sbr"], False)
+        for wrong in ("on", 1, None):
+            with self.assertRaises(model.StationError) as refused:
+                model.station({"name": "One", "url": "http://radio.example/a", "sbr": wrong}, 1)
+            self.assertEqual(refused.exception.field, "sbr")
+        plain, _ = stations.encoder_commands(config, off, Path("run"))
+        with_sbr, _ = stations.encoder_commands(config, on, Path("run"))
+        for option in ("--sbr", "--ps", "--aaclc"):
+            self.assertNotIn(option, plain)
+        self.assertEqual(with_sbr, [*plain, "--sbr"])
+        self.assertTrue(stations.sbr_available(config))
+        config.update(encoder="custom", encoder_command="mine --sbr={sbr}")
+        self.assertEqual(stations.encoder_commands(config, on, Path("run")), (["mine", "--sbr=1"], None))
+        self.assertEqual(stations.encoder_commands(config, off, Path("run")), (["mine", "--sbr=0"], None))
+        self.assertTrue(stations.sbr_available(config))
+        config.update(encoder_command="mine --rate {bitrate}")
+        self.assertFalse(stations.sbr_available(config))
+        config.update(encoder="none", encoder_command="mine --sbr={sbr}")
+        self.assertFalse(stations.sbr_available(config))
+
     def test_only_pictures_of_the_internet_are_followed(self):
         for url in ("http://127.0.0.1/a.png", "http://192.168.1.1/a.png", "http://169.254.169.254/a.jpg", "file:///a.png"):
             self.assertFalse(stations.public_address(url), url)

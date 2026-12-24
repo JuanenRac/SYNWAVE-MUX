@@ -20,7 +20,7 @@ BITRATES = (32, 40, 48, 56, 64, 72, 80, 88, 96, 112, 128, 144, 160, 176, 192)
 DEFAULT_BITRATE = 96
 TEXT_MAX = 128  # bytes of the dynamic label
 FIELDS = ("name", "label", "short_label", "url", "backup_url", "fallback_file", "text", "genre", "language", "sid",
-          "bitrate_kbps", "loudness", "enabled", "logo_from_stream")
+          "bitrate_kbps", "loudness", "enabled", "logo_from_stream", "sbr")
 
 
 class StationError(ValueError):
@@ -123,7 +123,7 @@ def station(data: dict, ident: int) -> dict:
             "fallback_file": fallback, "text": _text(data, "text", TEXT_MAX), "genre": _number(data, "genre", 0, 31, 0),
             "language": _number(data, "language", 0, 127, 0x0A), "sid": sid, "bitrate_kbps": bitrate,
             "loudness": _flag(data, "loudness", True), "enabled": _flag(data, "enabled", True),
-            "logo_from_stream": _flag(data, "logo_from_stream", True)}
+            "logo_from_stream": _flag(data, "logo_from_stream", True), "sbr": _flag(data, "sbr", False)}
 
 
 def capacity(stations: list) -> int:

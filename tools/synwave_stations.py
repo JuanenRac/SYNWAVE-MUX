@@ -191,18 +191,25 @@ class Companion:
         self.process = None
 
 
+def sbr_available(config: dict) -> bool:
+    """Whether the configured encoder can be told to use SBR: ODR-AudioEnc, or a command that takes {sbr}."""
+    return config["encoder"] == "odr" or (config["encoder"] == "custom" and "{sbr}" in config["encoder_command"])
+
+
 def encoder_commands(config: dict, item: dict, run: Path) -> tuple:
     """(command of the encoder or None, command of the PAD encoder or None) for one station."""
     port = int(config["encoder_port_base"]) + item["id"]
     pad = f"synwave{os.getpid()}s{item['id']}"
     values = {"bitrate": item["bitrate_kbps"], "port": port, "pad_id": pad, "id": item["id"],
-              "dls": str(run / "dls.txt"), "slides": str(run / "slides")}
+              "dls": str(run / "dls.txt"), "slides": str(run / "slides"), "sbr": int(item["sbr"])}
     if config["encoder"] == "none":
         return None, None
     if config["encoder"] == "custom":
         return [part.format(**values) for part in shlex.split(config["encoder_command"])], None
     encoder = [config["audioenc_program"], "-i", "-", "-f", "raw", "-b", str(item["bitrate_kbps"]), "-r", "48000",
                "-c", "2", "-e", f"tcp://127.0.0.1:{port}", "-p", str(PAD_BYTES), "-P", pad]
+    if item["sbr"]:
+        encoder.append("--sbr")  # HE-AAC without parametric stereo; without it ODR-AudioEnc chooses from the bit rate
     padder = [config["padenc_program"], "-o", pad, "-t", str(run / "dls.txt"), "-d", str(run / "slides"), "-s", "10"]
     return encoder, padder
 
@@ -593,6 +600,7 @@ class Service:
             return {"service": "synwave-stations", "timestamp": now_text(),
                     # Software on this computer with real audio; there is no radio output.
                     "on_air_rf": False, "channel": self.config["channel"], "encoder": self.config["encoder"],
+                    "sbr_available": sbr_available(self.config),
                     "ensemble": {"id": self.config["ensemble_id"], "label": self.config["ensemble_label"]},
                     "capacity": {"used": model.capacity(self.store.stations), "total": model.CAPACITY_UNITS},
                     "monitor": self.monitor_id,
