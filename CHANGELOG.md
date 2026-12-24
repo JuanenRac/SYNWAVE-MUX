@@ -4,6 +4,17 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Multiplex editor of the streaming stations (`docs/STATIONS.md`)
+
+- The ensemble (label, short label, EId, ECC) is changed through the API and no longer only in the settings file.
+- A station can be DAB+ (HE-AAC and AAC LC) or DAB (MPEG-1 Layer II, ODR-AudioEnc `--dab`), with equal error protection 1-A to 4-A for DAB+ and unequal error protection 1 to 4 for DAB, as the standard requires; capacity units follow the protection and each station reports its own. Every multiple of 8 from 32 to 192 kbit/s is taken for DAB+.
+- The order of the services of the multiplex can be changed.
+- Whole multiplexes are saved, loaded, duplicated and deleted by name, with their logos, or emptied to start a new one; the status says which saved one is in use and whether it has changed.
+- The output (multiplexer and encoders) is stopped and started; while stopped the streams are still decoded and measured.
+- A stream can be measured and listened to before it is added (`POST /preview`, `GET /listen/0`).
+- Level meters: peak, RMS, held peak, full scale and dead air of each channel, on `GET /levels` for fast refresh. A station without audio now has no levels (`null`) instead of -90 dBFS.
+- What is refused carries a code and its numbers, so that a client can say it in its own language.
+
 ### Signalling of the DAB multiplex (`docs/SIGNALLING.md`, example `docs/examples/multiplex_signalling.conf`)
 
 - Packet mode signalling: packet components in programme and data services with 32-bit identifiers (FIG 0/2, 0/3, 0/8, 0/13, 0/14). The packets themselves are not made here.
