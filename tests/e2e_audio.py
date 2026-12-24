@@ -152,7 +152,9 @@ def receive(kind: str, path: Path, ident: int):
     if not all(-2.0 <= value <= 2.0 for value in pcm):
         whole = array.array("h", run.stdout[: len(run.stdout) // 4 * 4])
         pcm = array.array("f", (value / 32768.0 for value in whole))
-    if "channels: 1," in log:  # the receiver writes one channel for mono Layer II
+    # Some builds of the receiver write one channel for mono Layer II, others two: the length of the ETI file tells.
+    seconds = (path.parent / "out.eti").stat().st_size / 6144 * 0.024
+    if len(pcm) < 1.5 * RATE * seconds:
         both = array.array("f", bytes(8 * len(pcm)))
         both[0::2] = both[1::2] = pcm
         pcm = both
@@ -196,7 +198,20 @@ def wait_for(folder: Path, condition, what: str, seconds: float = 40):
         if report is not None and condition(report):
             return report
         time.sleep(0.2)
-    fail(f"{what}: {json.dumps(statistics(folder))}")
+    fail(f"{what}: {summary(statistics(folder))}")
+
+
+def summary(report) -> str:
+    if report is None:
+        return "no statistics"
+    mux = report["mux"] or {}
+    audio = [(item["subchannel"], item["audio"]) for item in report["sources"]]
+    return json.dumps({"state": report["state"], "frames": mux.get("frames"), "alarms": mux.get("alarms"),
+                       "processes": [(item["name"], item["state"], item["restarts"], item["stalls"])
+                                     for item in report["processes"]],
+                       "audio": [(ident, found["state"], found["starved_frames"], found["restarts"]) for ident, found in audio],
+                       "inputs": [(item["subchannel"], item["state"], item.get("underruns"))
+                                  for item in mux.get("inputs", [])]})
 
 
 def states(report) -> dict:
@@ -281,14 +296,18 @@ def main() -> None:
         frames = report["mux"]["frames"]
         time.sleep(3)
         if statistics(folder)["mux"]["frames"] <= frames:
-            fail("the multiplexer stopped with the streams")
+            fail(f"the multiplexer stopped with the streams: {frames} frames before, then {summary(statistics(folder))}")
         plain.open = secure.open = True
         wait_for(folder, everything, "the streams did not come back", 90)
         print(f"reconnected: {plain.connections} HTTP and {secure.connections} HTTPS connections")
         stop(process)
     finally:
-        if process.poll() is None:
-            process.kill()
+        if process.poll() is None:  # ended in order, so that it takes its programs with it
+            process.terminate()
+            try:
+                process.wait(30)
+            except subprocess.TimeoutExpired:
+                process.kill()
     shutil.rmtree(folder, ignore_errors=True)
     print("AUDIO=PASS")
 
