@@ -130,6 +130,18 @@ class ChainTest(Bench):
         with self.assertRaisesRegex(chain.ConfigError, "this port is the one"):
             self.config("source.1 = silence", "source.2 = tcp:127.0.0.1:9002")
 
+    def test_the_channel_mode_of_a_sub_channel_reaches_its_encoder(self):
+        config = self.config("source.1 = silence", "channel_mode.1 = parametric_stereo")
+        self.assertIn("channel_mode = parametric_stereo\n", config.encoder_text(1, self.folder))
+        self.running = chain.Chain(config)
+        self.assertEqual(self.running.statistics()["sources"][0]["channel_mode"], "parametric_stereo")
+        self.assertNotIn("channel_mode", self.config("source.1 = silence").encoder_text(1, self.folder))
+        for lines, words in ((("source.1 = silence", "channel_mode.1 = surround"), "is one of"),
+                             (("source.1 = tcp:127.0.0.1:9300", "channel_mode.1 = mono"), "synwave-encoderd codes"),
+                             (("channel_mode.9 = mono",), "not in the multiplex")):
+            with self.assertRaisesRegex(chain.ConfigError, words):
+                self.config(*lines)
+
     def test_check_passes_on_the_refusal_of_a_program(self):
         config = self.config("source.1 = silence")
         self.assertEqual(chain.check(config), "")

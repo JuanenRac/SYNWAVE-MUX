@@ -48,6 +48,8 @@ TRIAL_FRAMES = 50  # logical frames the multiplexer has to make with a new confi
 DETAIL_MAX = 200
 # Sources that are an EDI input of synwave-muxd, fed by an encoder that this service does not start.
 NETWORK_SOURCES = ("tcp", "udp", "zmq")
+# channel_mode of synwave-encoderd; which of them a source and a bit rate can take is for that program to say (--check).
+CHANNEL_MODES = ("auto", "mono", "stereo", "joint_stereo", "dual_mono", "parametric_stereo")
 
 
 class ConfigError(Exception):
@@ -125,6 +127,7 @@ class Config:
         self.sources: dict = {}  # sub-channel: (kind, path or None)
         self.pad_files: dict = {}
         self.slides_dirs: dict = {}
+        self.channel_modes: dict = {}
         self.mux_settings: dict = {}
         try:
             text = path.read_text(encoding="utf-8")
@@ -152,9 +155,13 @@ class Config:
                 if not value.isdigit() or not low <= int(value) <= high:
                     raise ConfigError(where + f"{key} must be from {low} to {high}")
                 self.numbers[key] = int(value)
-            elif dot and name in ("source", "pad_file", "slides_dir") and rest.isdigit() and int(rest) <= 63 and value:
+            elif dot and name in ("source", "pad_file", "slides_dir", "channel_mode") and rest.isdigit() and int(rest) <= 63 and value:
                 ident = int(rest)
-                if name == "pad_file":
+                if name == "channel_mode":
+                    if value not in CHANNEL_MODES:
+                        raise ConfigError(where + f"{key} is one of " + ", ".join(CHANNEL_MODES))
+                    self.channel_modes[ident] = value
+                elif name == "pad_file":
                     self.pad_files[ident] = self.input_path(value)
                 elif name == "slides_dir":
                     self.slides_dirs[ident] = self.input_path(value)
@@ -211,12 +218,14 @@ class Config:
         self.multiplex_text = text
         self.sub_channels = multiplex_sub_channels(text)
         self.ensemble = multiplex_ensemble(text)
-        for ident in sorted(set(self.sources) | set(self.pad_files) | set(self.slides_dirs)):
+        for ident in sorted(set(self.sources) | set(self.pad_files) | set(self.slides_dirs) | set(self.channel_modes)):
             if ident not in self.sub_channels:
                 raise ConfigError(f"sub-channel {ident} is not in the multiplex configuration")
             kind = self.sources.get(ident, ("none", None))[0]
             if kind in ("silence", "external") and "dab" in self.sub_channels[ident]["types"]:
                 raise ConfigError(f"source.{ident}: synwave-encoderd makes DAB+ only, and this sub-channel carries DAB audio")
+            if ident in self.channel_modes and kind not in ("silence", "external"):
+                raise ConfigError(f"channel_mode.{ident} goes with a source that synwave-encoderd codes: silence or external:FILE")
             if (ident in self.pad_files or ident in self.slides_dirs) and kind != "silence":
                 raise ConfigError(f"pad_file.{ident} and slides_dir.{ident} go with source.{ident} = silence")
         taken = {str(self.numbers["encoder_port_base"] + ident): ident for ident in self.encoder_ids()}
@@ -253,6 +262,8 @@ class Config:
                  f"status_file = {run / f'encoder_{ident}_status.json'}", f"status_interval_ms = {STATUS_MS}"]
         if kind == "external":
             lines.append(f"external_file = {name}")
+        if ident in self.channel_modes:
+            lines.append(f"channel_mode = {self.channel_modes[ident]}")
         if ident in self.pad_files:
             lines.append(f"pad_file = {self.pad_files[ident]}")
         if ident in self.slides_dirs:
@@ -430,7 +441,8 @@ class Chain:
                 "ensemble": self.ensemble(), "network": self.config.network,
                 # An encoder that sends EDI over the network is an external one too.
                 "sources": [{"subchannel": ident, "source": "external" if kind in NETWORK_SOURCES else kind,
-                             "bitrate_kbps": self.config.sub_channels[ident]["bitrate"] or None}
+                             "bitrate_kbps": self.config.sub_channels[ident]["bitrate"] or None,
+                             **({"channel_mode": self.config.channel_modes[ident]} if ident in self.config.channel_modes else {})}
                             for ident, (kind, _) in sorted(self.config.sources.items())],
                 "processes": [child.report(now) for child in self.children], "mux": mux, "encoders": encoders}
 

@@ -210,6 +210,7 @@ def main() -> None:
                      ("mux_program = synwave-muxd", f"mux_program = {Path(options.muxd).resolve()}"),
                      ("data_dir = chain-out", "data_dir = out"), ("source.5 = none", "source.5 = file:test.mp2"),
                      ("statistics_interval_ms = 1000", "statistics_interval_ms = 200"),
+                     ("# channel_mode.1 = stereo", "channel_mode.1 = parametric_stereo"),
                      ("# mux.eti_tcp_listen = 127.0.0.1:9101", f"mux.eti_tcp_listen = 127.0.0.1:{ETI_PORT}"),
                      ("# mux.edi_tcp_listen = 127.0.0.1:9100", f"mux.edi_tcp_listen = 127.0.0.1:{EDI_PORT}")):
         if old not in text:
@@ -237,6 +238,8 @@ def main() -> None:
     print(decoder.text_report(report))
     if report["counts"]["superframes"] < 20 or report["counts"]["access_unit_crc_errors"]:
         fail(f"DAB+ sub-channel: {report['counts']}")
+    if not report["audio"].get("ps"):
+        fail(f"parametric stereo was chosen for sub-channel 1: {report['audio']}")
     if "SYNWAVE test signal, no audio" not in [label["text"] for label in pads.labels]:
         fail(f"the label did not arrive: {pads.labels}")
     with open(folder / "out" / "out.eti", "rb") as source:
