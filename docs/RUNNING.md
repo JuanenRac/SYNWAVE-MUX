@@ -140,6 +140,21 @@ The input is RIFF/WAVE, one or two channels, PCM of 16, 24 or 32 bits or float o
 | Composite | `MpxEncoder`: mono sum, difference on 38 kHz, pilot, RDS when turned on |
 | Blocks | 960 samples of 32 bits; 2^31 stands for 150 kHz of deviation |
 
+### Inputs, choice of the source and emergency file
+
+```sh
+build/synwave-signal-fm --config docs/examples/signal_fm.conf --scenario docs/examples/signal_fm_scenario.conf
+```
+
+With `--scenario` the audio does not come from a WAV file: two **simulated** input modules send a primary and a backup RTP stream (997 Hz and 1499 Hz tones) with the state of their signal, and the scenario says for how long, which faults happen and which orders the operator gives. The output prints one `simulated=1 event` line for each change of source. `--output` also writes the block file. See `docs/examples/signal_fm_scenario.conf`.
+
+- **RTP input** (`rtp.hpp`): L16 or L24, one or two channels, packets put back in order, two paths joined (the first copy wins), a new source identifier believed after five packets in a row. A missing packet is waited for `reorder_ms` (10) and then replaced by the previous one fading away; after 20 ms of gap it is silence. The state of an input module travels in a header extension (identifier 1, four bytes; bit 0 signal present, bit 1 locked): without either the source is not usable even if packets arrive. `rtp_port.hpp` receives such a stream over UDP; it is **off by default**, listens on the loopback address unless told otherwise and can be limited to one sender. No program opens it yet; it has been tried over the loopback address only.
+- **Detectors** (`detectors.hpp`), per input, on the samples as they arrive: silence (both channels below -50 dBFS for 10 s; cleared by 1 s above -47 dBFS), frozen audio (the same 100 ms again and again, or a constant value, for 5 s; a tone with a whole number of periods in 100 ms counts as frozen) and opposite phase (correlation below -0.8 for 30 s; only a warning). Exact digital silence is silence, not frozen audio.
+- **Choice of the source** (`input_bank.hpp`): primary, backup, emergency file, notice. The backup takes over when the primary has no usable content for 2 s or is silent or frozen; the file when neither input is good for 10 s. An input must be good for 30 s before going back, and automatic changes are at least 10 s apart unless what plays stops being usable. Changes are cross fades of 50 ms (500 ms on the way back). An operator order is immediate and kept until `auto`; if the ordered stream fails, the emergency file plays.
+- **Emergency file and notice**: WAV, at most 64 MiB, held in memory and played in a loop with a cross fade of 50 ms. A file that is missing or broken is a warning. With nothing at all to play the carrier keeps pilot and RDS without audio and, after `silent_off_s` (600), the chain of blocks ends and the engine is held until it is started again.
+
+The order of the sources and the operator orders are given by calls and by the scenario; there is no control socket yet and SYNWAVE-BROADCAST is not connected. No AES3, analogue or MPX module exists: the input module is a simulation.
+
 The multiband processor of SYNWAVE-ENCODER is not connected, and there is no measurement or control of the MPX power.
 
 **Shared area** (`fm_area.hpp`): a header of 128 bytes and 4 slots of 4096 bytes, each with a queue item of 32 bytes. The engine writes the data and then moves the producer counter; the reader moves the consumer counter and reports the time, the state and the counts of late and empty events. On Linux the area is a memfd. Handing its descriptor to another process is not implemented: engine and simulated FPGA run in one program.

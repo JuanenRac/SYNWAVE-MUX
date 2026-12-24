@@ -49,6 +49,15 @@ inline std::string validate(const SignalFmConfig& c) {
     return std::string();
 }
 
+// Where the engine takes its audio from when it does not take it from push_audio(): the input bank (input_bank.hpp).
+class BlockFeed {
+public:
+    virtual ~BlockFeed() = default;
+    virtual bool ready() = 0;                       // enough is waiting to start a chain
+    virtual void next_block(float* stereo) = 0;     // 240 interleaved frames at 48 kHz, never blocks
+    virtual bool exhausted() const { return false; }  // nothing to play for too long: the chain ends and is held
+};
+
 class SignalFm {
 public:
     static constexpr double kAudioRate = 48000.0;
@@ -77,11 +86,16 @@ public:
         to_mpx_.push(silence.data(), AsyncResampler::kHalf);  // the look-ahead of the second filter
     }
 
+    // Audio from a bank of inputs instead of push_audio(). The bank follows the clock of its sources itself. It must
+    // outlive the engine.
+    void set_feed(BlockFeed* feed) { feed_ = feed; }
+
     // Interleaved left and right frames of the source. Returns how many were taken: the rest does not fit.
     std::size_t push_audio(const float* stereo, std::size_t frames) { return to_audio_.push(stereo, frames); }
 
     void start() {
-        if (state_ == EngineState::Idle || state_ == EngineState::Error) {
+        if (state_ == EngineState::Idle || state_ == EngineState::Error || state_ == EngineState::Held) {
+            held_ = false;
             restarts_.clear();
             preroll_since_known_ = false;
             set_state(EngineState::Preroll);
@@ -119,12 +133,17 @@ public:
                 preroll_since_known_ = true;
                 preroll_since_ = now;
             }
-            if (waiting_ms() < config_.buffer_ms + 5.0 && now - preroll_since_ < kPrerollLimit) {
+            const bool filled = feed_ != nullptr ? feed_->ready() : waiting_ms() >= config_.buffer_ms + 5.0;
+            if (!filled && now - preroll_since_ < kPrerollLimit) {
                 return;
             }
             start_block_ = true;
             next_time_ = now + kStartLead;
             set_state(EngineState::Run);
+        }
+        if (state_ == EngineState::Run && feed_ != nullptr && feed_->exhausted()) {
+            stop();
+            held_ = true;  // only a new start() leaves the held state
         }
         while ((state_ == EngineState::Run || state_ == EngineState::Stopping) && !area_.full() && next_time_ <= now + kStartLead) {
             make_block();
@@ -197,8 +216,9 @@ private:
 
     void make_block() {
         std::array<float, 2 * kAudioBlock> audio{};
-        const std::size_t got = to_audio_.read(audio.data(), kAudioBlock);
-        if (got < kAudioBlock && state_ == EngineState::Run) {
+        if (feed_ != nullptr) {
+            feed_->next_block(audio.data());
+        } else if (to_audio_.read(audio.data(), kAudioBlock) < kAudioBlock && state_ == EngineState::Run) {
             ++underruns_;  // the rest stays silent
         }
         for (std::size_t n = 0; n < kAudioBlock; ++n) {
@@ -248,13 +268,15 @@ private:
         next_time_ += kTimeUnitsPerBlock;
         ++blocks_;
         if ((item.flags & kFlagEnd) != 0) {
-            set_state(EngineState::Idle);
-        } else {
+            set_state(held_ ? EngineState::Held : EngineState::Idle);
+        } else if (feed_ == nullptr) {
             follow_level();
         }
     }
 
     SignalFmConfig config_;
+    BlockFeed* feed_ = nullptr;
+    bool held_ = false;
     MpxEncoder mpx_;
     FmArea area_;
     double source_rate_;
