@@ -25,6 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
+import chain_network  # noqa: E402
 import station_audio as audio  # noqa: E402
 import station_model as model  # noqa: E402
 import station_net as net  # noqa: E402
@@ -516,13 +517,62 @@ class LongRunning(unittest.TestCase):
         self.assertEqual(array.array("h", audio.stretch(piece, -1)).tolist(), [500, 500, 300, 300])
         self.assertEqual(array.array("h", audio.stretch(piece, 1)).tolist(), [500, 500, 0, 1, 0, 1, 300, 300])
 
-    def test_sbr_is_not_asked_for_at_48_kbit_or_less(self):
+    def test_parametric_stereo_is_only_used_when_chosen(self):
         config = dict(stations.DEFAULTS)
-        for bitrate, asked in ((32, False), (48, False), (56, True), (96, True)):
-            item = model.station({"name": "One", "url": "http://radio.example/a", "sbr": True, "bitrate_kbps": bitrate}, 1)
-            self.assertEqual("--sbr" in stations.encoder_commands(config, item, Path("run"))[0], asked, bitrate)
-            custom = dict(config, encoder="custom", encoder_command="mine --sbr={sbr}")
-            self.assertEqual(stations.encoder_commands(custom, item, Path("run"))[0], ["mine", f"--sbr={int(asked)}"])
+        custom = dict(config, encoder="custom", encoder_command="mine --sbr={sbr} --ps={ps}")
+        for bitrate, mode, sbr, options in ((32, "stereo", False, ["--sbr"]), (48, "stereo", True, ["--sbr"]),
+                                            (48, "mono", False, ["--sbr"]), (56, "stereo", False, []),
+                                            (96, "stereo", True, ["--sbr"]), (32, "parametric_stereo", False, ["--ps"]),
+                                            (96, "parametric_stereo", True, ["--ps"])):
+            item = model.station({"name": "One", "url": "http://radio.example/a", "sbr": sbr, "bitrate_kbps": bitrate,
+                                  "channel_mode": mode}, 1)
+            command = stations.encoder_commands(config, item, Path("run"))[0]
+            self.assertEqual([part for part in command if part in ("--sbr", "--ps", "--aaclc")], options, (bitrate, mode, sbr))
+            self.assertEqual(command[command.index("-c") + 1], "1" if mode == "mono" else "2")
+            expected = [f"--sbr={int(bool(options))}", f"--ps={int(mode == 'parametric_stereo')}"]
+            self.assertEqual(stations.encoder_commands(custom, item, Path("run"))[0], ["mine", *expected])
+
+    def test_channel_modes_are_those_the_encoder_takes(self):
+        config = dict(stations.DEFAULTS)
+        self.assertEqual(stations.channel_modes(config),
+                         {"dab+": ["stereo", "mono", "parametric_stereo"], "dab": ["stereo", "joint_stereo", "dual_mono", "mono"]})
+        for mode, letter in (("stereo", "s"), ("joint_stereo", "j"), ("dual_mono", "d"), ("mono", "m")):
+            item = model.station({"name": "One", "url": "http://radio.example/a", "codec": "dab", "bitrate_kbps": 128,
+                                  "channel_mode": mode}, 1)
+            self.assertIn(f"--dabmode={letter}", stations.encoder_commands(config, item, Path("run"))[0])
+        for wrong in ({"codec": "dab", "channel_mode": "parametric_stereo"}, {"channel_mode": "joint_stereo"},
+                      {"channel_mode": "surround"}):
+            with self.assertRaises(model.StationError) as refused:
+                model.station({"name": "One", "url": "http://radio.example/a", "bitrate_kbps": 128, **wrong}, 1)
+            self.assertEqual(refused.exception.field, "channel_mode")
+        config.update(encoder="custom", encoder_command="mine -c {channels}")
+        self.assertEqual(stations.channel_modes(config), {"dab+": ["stereo", "mono"], "dab": ["stereo", "mono"]})
+        config.update(encoder_command="mine")
+        self.assertEqual(stations.channel_modes(config), {})
+        config.update(encoder="none")
+        self.assertEqual(stations.channel_modes(config), {})
+        both = array.array("h", [100, 300, -5, -5, 32767, 32767]).tobytes()
+        self.assertEqual(array.array("h", stations.downmix(both)).tolist(), [200, -5, 32767])
+
+    def test_the_network_settings_are_checked(self):
+        given = {"zmq_enabled": True, "watch_multiplex": True,
+                 "inputs": [{"subchannel": 1, "address": "127.0.0.1", "port": 9201}],
+                 "destinations": [{"id": 2, "kind": "udp", "address": "192.0.2.1", "port": 12000, "pft": True, "fec": 2, "enabled": True},
+                                  {"id": 1, "kind": "tcp", "address": "192.0.2.2", "port": 9100}]}
+        network = chain_network.parse(given)
+        settings = chain_network.mux_settings(network)
+        self.assertEqual(settings["destination.2"], "udp:192.0.2.1:12000 pft fec=2")
+        self.assertEqual((settings["destination.1.enabled"], settings["zmq_enabled"]), ("off", "on"))
+        self.assertEqual(chain_network.from_settings(settings, {1: ("zmq", "127.0.0.1:9201")}), network)
+        one = given["destinations"][0]
+        for change, field in (({"zmq_enabled": "on"}, "zmq_enabled"), ({"colour": 1}, "network"),
+                              ({"destinations": [{**one, "address": "example.org"}]}, "address"),
+                              ({"destinations": [{**one, "id": 17}]}, "destination"),
+                              ({"destinations": [{**one, "pft": False}]}, "fec"), ({"destinations": [one, one]}, "destination"),
+                              ({"inputs": [{"subchannel": 1, "address": "127.0.0.1", "port": 0}]}, "port")):
+            with self.assertRaises(chain_network.NetworkError, msg=str(change)) as refused:
+                chain_network.parse(change)
+            self.assertEqual(refused.exception.field, field, str(change))
 
     def test_private_networks_of_the_settings(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -624,6 +674,72 @@ class Api(unittest.TestCase):
         for line in ("source.1 = tcp:127.0.0.1:9002", "mux.eti_file = out.eti", "mux.edi_file = out.edi",
                      "mux.eti_tcp_listen = 127.0.0.1:9101"):
             self.assertIn(line, settings)
+
+    def test_an_external_encoder_is_an_input_of_a_station(self):
+        status, body = self.ask("POST", "/stations", {"name": "Out", "external_encoder": "zmq:127.0.0.1:9201"})
+        self.assertEqual(status, 201, body)
+        report = json.loads(self.ask("GET", "/status")[1])
+        entry = report["stations"][0]
+        self.assertEqual((entry["on_air"], entry["levels"], entry["external_encoder"]),
+                         ("external", None, "zmq:127.0.0.1:9201"))
+        self.assertIn({"code": "ZMQ_OFF", "severity": "critical", "station": 1}, report["alarms"])
+        self.assertNotIn("source.1", self.service.chain_settings()[1])  # off: it must not stop the whole multiplex
+        self.assertEqual(self.ask("PUT", "/network", {"zmq_enabled": True})[0], 200)
+        self.assertIn("source.1 = zmq:127.0.0.1:9201", self.service.chain_settings()[1])
+        self.assertNotIn("ZMQ_OFF", [alarm["code"] for alarm in json.loads(self.ask("GET", "/status")[1])["alarms"]])
+        for path, value in (("/monitor", {"station": 1}), ("/preview", {"station": 1})):
+            status, body = self.ask("POST", path, value)
+            self.assertEqual((status, json.loads(body)["code"]), (400, "external_audio"), path)
+        self.assertEqual(self.ask("GET", "/listen/1")[0], 400)
+        for value, code in (("zmq:localhost:1", "external_encoder"), ("tcp:127.0.0.1:9101", "port_taken")):
+            status, body = self.ask("PUT", "/stations/1", {"external_encoder": value})
+            self.assertEqual((status, json.loads(body)["code"]), (400, code))
+        status, body = self.ask("POST", "/stations", {"name": "Two", "external_encoder": "tcp:127.0.0.1:9201"})
+        self.assertEqual((status, json.loads(body)["code"]), (400, "port_taken"))
+        self.assertEqual(self.ask("PUT", "/stations/1", {"external_encoder": "udp:127.0.0.1:9201"})[0], 200)
+        self.assertIn("source.1 = udp:127.0.0.1:9201", self.service.chain_settings()[1])
+
+    def test_network_settings_outputs_and_channel_mode_are_reported(self):
+        report = json.loads(self.ask("GET", "/status")[1])
+        self.assertNotIn("channel_modes", report)  # no encoder here
+        self.assertEqual(report["network"], chain_network.empty())
+        self.assertEqual((report["outputs"]["edi_udp"], report["outputs"]["eti_tcp_listen"]), ("", "127.0.0.1:9101"))
+        self.assertTrue(report["outputs"]["eti_file"].endswith("out.eti"))
+        destination = {"id": 1, "kind": "udp", "address": "192.0.2.1", "port": 12000, "enabled": True}
+        self.assertEqual(self.ask("PUT", "/network", {"destinations": [destination], "watch_multiplex": True})[0], 200)
+        self.assertEqual(json.loads(self.ask("GET", "/status")[1])["outputs"]["edi_udp"], "192.0.2.1:12000")
+        settings = self.service.chain_settings()[1]
+        for line in ("mux.destination.1 = udp:192.0.2.1:12000", "mux.destination.1.enabled = on", "mux.watch_multiplex = on"):
+            self.assertIn(line, settings)
+        self.assertEqual(model.Store(self.service.store.path).network, self.service.store.network)
+        status, body = self.ask("PUT", "/network", {"inputs": [{"subchannel": 1, "address": "127.0.0.1", "port": 9201}]})
+        self.assertEqual((status, json.loads(body)["code"]), (400, "use_station"))
+        self.ask("POST", "/stations", {"name": "One", "url": "http://127.0.0.1:1/a"})
+        status, body = self.ask("PUT", "/stations/1", {"channel_mode": "mono"})
+        self.assertEqual((status, json.loads(body)["code"]), (400, "channel_mode"))
+
+    def test_only_names_change_without_stopping_the_multiplexer(self):
+        class Running:
+            def poll(self):
+                return None
+
+        stopped = []
+        self.service.stop_chain = lambda: stopped.append(True)
+        self.ask("POST", "/stations", {"name": "One", "url": "http://127.0.0.1:1/a"})
+        self.ask("PUT", "/network", {"watch_multiplex": True})
+        multiplex, settings, _ = self.service.chain_settings()
+        self.service.chain, self.service.chain_text = Running(), multiplex + settings
+        self.service.chain_parts = (settings, stations.organisation(multiplex))
+        self.ask("PUT", "/stations/1", {"label": "New name"})
+        self.service.chain_due = 0.0
+        self.service.supervise_chain()
+        self.assertEqual(stopped, [])
+        self.assertIn("label = New name", (self.service.data / "chain" / "multiplex.conf").read_text(encoding="utf-8"))
+        self.ask("PUT", "/stations/1", {"bitrate_kbps": 64})
+        self.service.chain_due = 0.0
+        self.service.supervise_chain()
+        self.assertEqual(stopped, [True])
+        self.service.chain = None
 
     def test_the_alarms_name_the_source_of_this_moment(self):
         self.ask("POST", "/stations", {"name": "One", "url": "http://127.0.0.1:1/a", "backup_url": "http://127.0.0.1:1/b"})

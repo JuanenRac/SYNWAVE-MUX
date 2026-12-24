@@ -46,6 +46,14 @@ The DETI item follows ETSI TS 102 693 (figure 6): flags and frame count (FCTH mo
 
 `include/synwave/udp.hpp` sends the datagrams over IPv4 UDP. **Sending is off by default** (`udp_enabled`); the settings are in `docs/examples/edi_out.conf`. It has been exercised on the loopback address only: nothing has been exchanged with other EDI equipment.
 
+## Network inputs and outputs
+
+`synwave-muxd` takes a sub-channel from an encoder that publishes over **ZeroMQ**, as ODR-AudioEnc does (DAB+ and DAB), or as EDI over TCP or UDP. The same EDI can go to up to **16 further destinations** (UDP with its own PFT and Reed-Solomon protection, or TCP), each with its own switch. With `watch_multiplex` a change of labels and service information is taken **without stopping**; a change of the organisation is refused. The chain service takes these settings and the multiplex from the same apply file, tries them and goes back when they do not run. Everything is off as shipped; the inputs have no authentication or encryption.
+
+## Streaming stations
+
+`synwave_stations.py` makes one DAB+ multiplex of internet radio streams, with ETI and EDI as outputs, encoded by ODR-AudioEnc or by a command of your own. Each station chooses its channel mode (stereo, mono or parametric stereo in DAB+; stereo, joint stereo, dual mono or mono in DAB) or is fed by an external encoder. Parametric stereo is only used when chosen. It is software on a computer: nothing is transmitted and no receiver has been tried. See `docs/STATIONS.md`.
+
 ## Channel coding and OFDM model
 
 The OFDM of the air interface is to be generated in the FPGA. `include/synwave/channel_coding.hpp` and `include/synwave/ofdm.hpp` are a reference model of it on a host, to compare that design with (ETSI EN 300 401, transmission mode I): energy dispersal (clause 10), the punctured convolutional code with equal error protection of set A (clause 11), time interleaving (clause 12), the common interleaved frame with its padding (clause 13) and the transmission frame (clause 14): null symbol, phase reference symbol, three symbols of FIC and 72 of MSC, QPSK, frequency interleaving, differential modulation and guard interval. `Modulator::push` takes logical frames of the multiplexer and gives 196 608 complex samples (96 ms at 2.048 MS/s) for every four, with a mean power of one in each symbol.

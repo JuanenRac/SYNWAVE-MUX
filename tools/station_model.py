@@ -16,9 +16,14 @@ import unicodedata
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import chain_network
+
 MAX_STATIONS = 16
 CAPACITY_UNITS = 864
 CODECS = ("dab+", "dab")
+# AAC has parametric stereo and no joint or dual mono; MPEG Layer II the other way round.
+CHANNEL_MODES = {"dab+": ("stereo", "mono", "parametric_stereo"), "dab": ("stereo", "joint_stereo", "dual_mono", "mono")}
+EXTERNAL_KINDS = ("zmq", "tcp", "udp")  # how an encoder that this service does not start reaches the multiplexer
 BITRATES = tuple(range(32, 193, 8))  # DAB+ (HE-AAC and AAC LC)
 MP2_BITRATES = (64, 96, 112, 128, 160, 192)  # DAB: MPEG-1 Layer II stereo at 48 kHz
 CU_PER_8K = {1: 12, 2: 8, 3: 6, 4: 4}  # DAB+: equal error protection 1-A to 4-A
@@ -30,7 +35,8 @@ SETUPS_MAX = 50
 DEFAULT_BITRATE = 96
 TEXT_MAX = 128  # bytes of the dynamic label
 FIELDS = ("name", "label", "short_label", "url", "backup_url", "fallback_file", "text", "genre", "language", "sid",
-          "bitrate_kbps", "loudness", "enabled", "logo_from_stream", "sbr", "codec", "protection")
+          "bitrate_kbps", "loudness", "enabled", "logo_from_stream", "sbr", "codec", "protection", "channel_mode",
+          "external_encoder")
 ENSEMBLE_FIELDS = ("label", "short_label", "id", "ecc")
 
 
@@ -102,6 +108,19 @@ def _flag(data: dict, field: str, default: bool) -> bool:
     return value
 
 
+def _external(data: dict) -> str:
+    """"" (off) or "zmq|tcp|udp:ADDRESS:PORT", where the multiplexer listens for an encoder of the user."""
+    value = _text(data, "external_encoder", 64)
+    if not value:
+        return ""
+    parts = value.split(":")
+    if (len(parts) != 3 or parts[0] not in EXTERNAL_KINDS or not chain_network.address(parts[1])
+            or not parts[2].isdigit() or not 1 <= int(parts[2]) <= 65535):
+        raise StationError("external_encoder", "zmq, tcp or udp with an IPv4 address and a port, as zmq:127.0.0.1:9201",
+                           "external_encoder")
+    return value
+
+
 def station(data: dict, ident: int) -> dict:
     """A whole station from what a person wrote; `ident` is its sub-channel number."""
     if not isinstance(data, dict):
@@ -122,7 +141,8 @@ def station(data: dict, ident: int) -> dict:
     fallback = _text(data, "fallback_file", 128)
     if fallback and (fallback.startswith(".") or not re.fullmatch(r"[A-Za-z0-9 _.()-]+", fallback)):
         raise StationError("fallback_file", "the name of a file of the media folder, without a path", "file_name")
-    if not url and not fallback:
+    external = _external(data)
+    if not url and not fallback and not external:
         raise StationError("url", "an address or a fallback file is required", "no_source")
     sid = _text(data, "sid", 8).upper() or f"E{0x501 + ident:03X}"
     if not re.fullmatch(r"[0-9A-F]{4}", sid) or sid == "0000":
@@ -137,6 +157,9 @@ def station(data: dict, ident: int) -> dict:
         raise StationError("bitrate_kbps", "DAB (MPEG Layer II, stereo) takes 64, 96, 112, 128, 160 or 192", "bitrate_dab")
     if codec == "dab" and data.get("sbr") is True:
         raise StationError("sbr", "SBR is part of DAB+ only", "sbr_dab")
+    mode = data.get("channel_mode", "stereo")
+    if mode not in CHANNEL_MODES[codec]:
+        raise StationError("channel_mode", f"{codec} takes " + ", ".join(CHANNEL_MODES[codec]), "channel_mode")
     protection = _number(data, "protection", 1, 4, 3)
     if codec == "dab" and MP2_CU[bitrate][protection - 1] is None:
         raise StationError("protection", "DAB at this bit rate has no protection level 1", "protection_dab")
@@ -145,7 +168,7 @@ def station(data: dict, ident: int) -> dict:
             "language": _number(data, "language", 0, 127, 0x0A), "sid": sid, "bitrate_kbps": bitrate,
             "loudness": _flag(data, "loudness", True), "enabled": _flag(data, "enabled", True),
             "logo_from_stream": _flag(data, "logo_from_stream", True), "sbr": _flag(data, "sbr", False),
-            "codec": codec, "protection": protection}
+            "codec": codec, "protection": protection, "channel_mode": mode, "external_encoder": external}
 
 
 def ensemble(data: dict) -> dict:
@@ -189,6 +212,14 @@ def check_list(stations: list) -> None:
         if item["sid"] in seen:
             raise StationError("sid", f"{item['sid']} is used twice", "duplicate_sid", sid=item["sid"])
         seen.add(item["sid"])
+    listening: set = set()
+    for item in stations:
+        if item["external_encoder"]:
+            kind, _, port = item["external_encoder"].split(":")
+            key = ("udp" if kind == "udp" else "tcp", int(port))
+            if key in listening:
+                raise StationError("external_encoder", f"port {port} is used twice", "port_taken", port=int(port))
+            listening.add(key)
     used = capacity(stations)
     if used > CAPACITY_UNITS:
         raise StationError("bitrate_kbps", f"the multiplex is full: {used} of {CAPACITY_UNITS} capacity units", "capacity",
@@ -212,11 +243,16 @@ def _stations_of(document) -> list:
     return found
 
 
-def _write(path: Path, document: dict) -> None:
+def write_text(path: Path, text: str) -> None:
+    """A file that is read either whole, old or new."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    temporary.write_text(text, encoding="utf-8")
     os.replace(temporary, path)
+
+
+def _write(path: Path, document: dict) -> None:
+    write_text(path, json.dumps(document, indent=2, ensure_ascii=False) + "\n")
 
 
 class Store:
@@ -229,6 +265,7 @@ class Store:
         self.ensemble = None
         self.setup = None
         self.output = True
+        self.network = chain_network.empty()
         if path.is_file():
             document = json.loads(path.read_text(encoding="utf-8"))
             self.stations = _stations_of(document)
@@ -237,6 +274,8 @@ class Store:
             if isinstance(document.get("setup"), str):
                 self.setup = document["setup"]
             self.output = document.get("output") is not False
+            if "network" in document:
+                self.network = chain_network.parse(document["network"])
 
     @staticmethod
     def read(path: Path) -> list:
@@ -248,6 +287,8 @@ class Store:
             document["ensemble"] = self.ensemble
         if self.setup is not None:
             document["setup"] = self.setup
+        if self.network != chain_network.empty():
+            document["network"] = self.network
         _write(self.path, document)
 
     def find(self, ident: int):
@@ -284,6 +325,9 @@ class Store:
                     merged.pop(key)
         elif "label" in data and "short_label" not in data:
             merged.pop("short_label")
+        # A new coding keeps the channel mode only when it has it too.
+        if "channel_mode" not in data and merged.get("channel_mode") not in CHANNEL_MODES.get(merged.get("codec"), ()):
+            merged.pop("channel_mode", None)
         entry = station({key: value for key, value in merged.items() if key != "id"}, ident)
         updated = [entry if item["id"] == ident else item for item in self.stations]
         check_list(updated)

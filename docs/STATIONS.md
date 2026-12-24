@@ -63,7 +63,7 @@ not transmit them.
 | `ensemble_label`, `ensemble_short_label` | SYNWAVE TEST, SYNWAVE | name of the multiplex |
 | `ensemble_id`, `ecc` | E5F0, E2 | laboratory identifiers of Spain; a real multiplex uses the ones it was given |
 | `lto_half_hours` | auto | local time offset from UTC |
-| `encoder`, `encoder_command` | odr | `odr`, `custom` or `none`; a command of your own takes `{bitrate}`, `{port}`, `{id}`, `{dls}`, `{slides}`, `{sbr}` (1 or 0) |
+| `encoder`, `encoder_command` | odr | `odr`, `custom` or `none`; a command of your own takes `{bitrate}`, `{port}`, `{id}`, `{dls}`, `{slides}`, `{sbr}`, `{ps}`, `{channels}`, `{channel_mode}`, `{codec}` |
 | `private_networks` | (none) | addresses or networks outside the internet that streams may come from, such as `192.168.1.0/24, 127.0.0.1` |
 | `retry_s`, `retry_max_s` | 2, 120 | seconds before the sources are tried again, doubling up to the maximum |
 | `probe_s`, `probe_max_s` | 30, 300 | the same for the first address while another source plays |
@@ -92,11 +92,12 @@ On the loopback address, every request with `Authorization: Bearer <token of tok
 | `PUT`, `GET`, `DELETE /stations/N/logo` | picture given by hand (PNG, JPEG, GIF or WebP) |
 | `GET /listen/N` | the audio of a station (0: the stream under test): 16 bit PCM, 48 kHz, stereo |
 | `POST /monitor` `{"station": N or null}` | play it on the audio output of this computer |
+| `PUT /network` `{"zmq_enabled", "watch_multiplex", "destinations"}` | [network settings](#network-settings); what is not named stays |
 
 A station has `name`, `label` (16 characters without accents), `short_label`, `url`, `backup_url`, `fallback_file` (a
 file name in `data_dir/media`), `text`, `genre` (programme type 0 to 31), `language` (code of ETSI TS 101 756, 10 is
 Spanish), `sid` (four hexadecimal digits), `codec` (`dab+`, or `dab` for MPEG-1 Layer II), `bitrate_kbps` (96),
-`protection` (1 to 4, 1 the strongest, 3 as shipped), `loudness`, `enabled`, `logo_from_stream` and `sbr` (false).
+`protection` (1 to 4, 1 the strongest, 3 as shipped), `loudness`, `enabled`, `logo_from_stream`, `sbr` (false),\n[`channel_mode`](#channel-mode) (`stereo`) and [`external_encoder`](#an-external-encoder) (empty: off).
 DAB (MPEG Layer II) stations take unequal error protection 1 to 4 (112 kbit/s has no level 1), with the capacity units of the standard's table. For DAB+, capacity units for each 8 kbit/s: 12, 8, 6 or 4 with 1-A to 4-A, of 864. With 3-A a station of 96 kbit/s takes 72, so
 twelve fit. DAB (Layer II, stereo) takes 64, 96, 112, 128, 160 or 192 kbit/s and has no SBR.
 
@@ -104,28 +105,62 @@ A refused request answers 400 with `field`, `code`, `params` and `message`.
 
 **What interrupts the output.** A change of the ensemble, of the order, of labels, programme type, language, bit rate,
 codec or protection, adding, removing or loading restarts the multiplexer: the ETI and EDI outputs stop for a few
-seconds. A change of address, text or loudness restarts only the audio of that station. Stations changed through the API
+seconds (with `watch_multiplex` on, not for labels, programme type, language and the name of the ensemble). A change of\naddress, text, loudness or channel mode restarts only the audio of that station. Stations changed through the API
 are applied at once; a saved multiplex is a copy and changes only when it is saved again.
 
 **Levels** are measured on the decoded audio that goes to the encoder (after loudness levelling): peak of the last
 120 ms, RMS of about 0.3 s, peak held 1.5 s, full scale mark of 2 s. A station without audio has none.
 
+## Channel mode
+
+| `codec` | `channel_mode` |
+|---|---|
+| `dab+` | `stereo`, `mono`, `parametric_stereo` |
+| `dab` (MPEG Layer II) | `stereo`, `joint_stereo`, `dual_mono` (left and right as two separate sounds), `mono` |
+
+`stereo` is the default. `mono` sends the mean of both channels to the encoder; listening and the meters stay in stereo.
+**Parametric stereo is only used when it is chosen** (`parametric_stereo`, HE-AAC v2, meant for low bit rates), at any
+bit rate. `GET /status` says in `channel_modes` what the configured encoder takes: all of them with `encoder = odr` or a
+command with `{channel_mode}`; `stereo` and `mono` with a command that only has `{channels}`; the field is absent with
+any other command or `encoder = none`, and such a change is refused.
+
 ## HE-AAC (SBR)
 
-`sbr` set to `false` (as shipped) does **not** mean plain AAC LC: nothing is said to the encoder about it, and ODR-AudioEnc
-chooses from the bit rate. For the stereo sound of these stations it uses SBR with parametric stereo (HE-AAC v2) up to
-48 kbit/s, SBR (HE-AAC) from 56 to 80 kbit/s, and AAC LC from 88 kbit/s.
+DAB+ at 48 kbit/s or less is always coded with SBR (HE-AAC), in mono or stereo, whatever `sbr` says. Above that,
+`sbr = false` (as shipped) leaves the choice to ODR-AudioEnc by bit rate (SBR from 56 to 80 kbit/s, AAC LC from 88) and
+`sbr = true` asks for SBR. It has only been checked by reading what the encoder writes, not with a receiver.
 
-`sbr` set to `true` gives ODR-AudioEnc its `--sbr` option, SBR without parametric stereo, **only above 48 kbit/s**: it
-changes nothing from 56 to 80 kbit/s and replaces AAC LC from 88 kbit/s. At 48 kbit/s or less nothing is said to the
-encoder, which keeps SBR with parametric stereo. It has not been tried with a receiver.
+A command of your own gets `{sbr}` (1 or 0: SBR wanted), `{ps}` (1 only with `parametric_stereo`), `{channels}` (1 or 2,
+also the channels of the PCM it receives) and `{channel_mode}`, and must act on them. `GET /status` says
+`sbr_available: true` with `encoder = odr`, or with a command that has `{sbr}`; else the value is stored and not used.
 
-A command of your own gets the choice in `{sbr}` (1, or 0 when it is off or the bit rate is 48 or less) and must act on
-it. `GET /status` says `sbr_available: true`
-with `encoder = odr`, or with a command that has `{sbr}`; else the value is stored and not used.
+## An external encoder
+
+`external_encoder` of a station is empty (off) or `zmq:ADDRESS:PORT`, `tcp:ADDRESS:PORT` or `udp:ADDRESS:PORT`: the
+multiplexer then listens there for an encoder that you run yourself, and this service starts none for it. `zmq` takes
+what ODR-AudioEnc publishes with `-o tcp://ADDRESS:PORT`; `tcp` and `udp` take EDI. It has to send at the bit rate and
+codec of the station; label and slide are its own. A station needs no stream address then. The audio does not pass
+through this service: `on_air` is `external`, there are no levels, and it cannot be listened to. `zmq` also needs
+`zmq_enabled` in the network settings (alarm `ZMQ_OFF`); a port this service uses gives `port_taken` or the alarm
+`PORT_TAKEN`; `MUX_INPUT` says that nothing arrives. In those cases the rest of the multiplex goes on. There is no
+authentication or encryption on these inputs: listen on the loopback or on a network you trust.
+
+## Network settings
+
+`PUT /network` with any of these, kept with the stations (not part of a saved multiplex); all off as shipped:
+
+| Field | Meaning |
+|---|---|
+| `zmq_enabled` | ZeroMQ inputs of external encoders |
+| `watch_multiplex` | a change of names and other service information is taken without stopping the outputs |
+| `destinations` | up to 16 of `{"id": 1-16, "kind": "udp" or "tcp", "address": IPv4, "port", "pft", "fec": 0-5 or null, "enabled"}`; `pft` and `fec` with UDP only |
+
+Writing them starts the multiplexer again. `GET /status` answers `network`, `external_inputs` (`zmq`, `tcp`, `udp`) and
+`outputs`: `eti_file`, `edi_file`, `eti_tcp_listen`, `edi_tcp_listen` and `edi_udp` (`edi_udp` of the settings file and
+every enabled UDP destination, separated by commas), each empty when not set.
 
 Alarms: `BACKUP`, `FILE` (another source is playing), `SILENCE` (nothing sounds), `DEAD_AIR` (the source sends silence),
-`ENCODER`, `MUX_INPUT`, `CHAIN` and `BLOCKED` (the address is not allowed).
+`ENCODER`, `MUX_INPUT`, `CHAIN`, `ZMQ_OFF`, `PORT_TAKEN` and `BLOCKED` (the address is not allowed).
 
 ## Long run
 

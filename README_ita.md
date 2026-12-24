@@ -101,6 +101,14 @@ L'elemento DETI segue ETSI TS 102 693 (figura 6): flag e contatore delle trame (
 
 `include/synwave/udp.hpp` invia i datagrammi su UDP IPv4. **L'invio è disattivato per impostazione predefinita** (`udp_enabled`); le impostazioni sono in `docs/examples/edi_out.conf`. Esercitato solo sull'indirizzo di loopback: non è stato scambiato nulla con altri apparati EDI.
 
+### Ingressi e uscite di rete
+
+`synwave-muxd` prende un sottocanale da un codificatore che pubblica in **ZeroMQ**, come ODR-AudioEnc (DAB+ e DAB), o come EDI su TCP o UDP. Lo stesso EDI può andare a **16 destinazioni in più** (UDP con la propria protezione PFT e Reed-Solomon, o TCP), ognuna con il suo interruttore. Con `watch_multiplex` un cambio di etichette e informazioni di servizio viene preso **senza fermare**; un cambio dell'organizzazione è rifiutato. Il servizio della catena riceve queste impostazioni e il multiplex dallo stesso file di applicazione, le prova e torna indietro se non funzionano. Tutto è spento di fabbrica; gli ingressi non hanno autenticazione né cifratura.
+
+### Stazioni in streaming
+
+`synwave_stations.py` crea un multiplex DAB+ da radio in streaming, con ETI ed EDI come uscite, codificato da ODR-AudioEnc o da un comando proprio. Ogni stazione sceglie il modo dei canali (stereo, mono o stereo parametrico in DAB+; stereo, joint stereo, doppio mono o mono in DAB) oppure è alimentata da un codificatore esterno. Lo stereo parametrico si usa solo se scelto. È software su un computer: non si trasmette nulla e nessun ricevitore è stato provato. Vedi `docs/STATIONS.md`.
+
 ## 🔧 Cosa c'è oggi
 
 Un controllo della frequenza prevista rispetto alle bande FM e DAB, il modello del segnale composito FM e il generatore RDS di base, il lettore dell'ingresso EDI, il generatore del FIC DAB, un multiplexer con uscite ETI ed EDI, lo strato PFT, il testo di configurazione del multiplex e un modello di riferimento della codifica di canale e dell'OFDM, in C++, con test su computer. Un servizio collega il multiplexer alle sorgenti via file o rete, con marche temporali e informazioni di servizio opzionali. Il multiplexer segnala componenti a pacchetto, collegamenti tra servizi e informazioni sulle frequenze; non produce i pacchetti veri e propri. Nulla è stato scambiato con altri apparati. L'EDI può anche passare per due percorsi di rete, riuniti in ingresso, con statistiche di perdita e iniezione di guasti per i test; provato solo su computer e sull'indirizzo di loopback. Sono simulati anche una rete isofrequenza e la perdita del riferimento di tempo, solo su computer; nulla viene emesso. I servizi DAB possono usare anche la protezione dagli errori diseguale o l'insieme B di quella uguale. Un inoltratore (`synwave-ediforward`) rinvia via UDP e TCP un flusso EDI ricevuto, e un motore di segnale FM scrive blocchi di composito per una FPGA simulata. Ogni uscita di rete è spenta per impostazione predefinita.

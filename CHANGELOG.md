@@ -6,6 +6,10 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- Streaming stations: `channel_mode` of each station (DAB+: stereo, mono, parametric stereo; DAB: stereo, joint stereo, dual mono, mono) and `channel_modes` in the status with what the configured encoder takes; `{channels}`, `{channel_mode}` and `{ps}` for a command of your own.
+- Streaming stations: `external_encoder` takes a station from an encoder of your own over ZeroMQ, or EDI over TCP or UDP; off by default.
+- Streaming stations: `PUT /network` for ZeroMQ, further EDI destinations and live changes of names, all off by default, and `network` and `outputs` (ETI and EDI files, listening ports, UDP destinations) in the status.
+- Chain service: a request of `apply_file` may carry the network settings, checked, tried and reverted like a multiplex.
 - `synwave-muxd`: `input.N = zmq:ADDRESS:PORT` takes a sub-channel from an encoder that publishes over ZeroMQ, as ODR-AudioEnc does (DAB+ and DAB), without the ZeroMQ library, when `zmq_enabled = on` (off by default); the audio levels it reports are in the state file. No authentication or encryption. The DAB chain service takes `source.N = zmq:ADDRESS:PORT` with `mux.zmq_enabled = on`.
 - `synwave-muxd`: `destination.1` to `destination.16` send the EDI to more places, each with its own PFT and Reed-Solomon protection over UDP, or to a TCP server that is connected to again after a cut, each switched with `destination.N.enabled` (off by default), with figures for each one in the state file.
 - `synwave-muxd`: with `watch_multiplex = on` (off by default) a changed multiplex file is taken without stopping when only labels and service information change; a change of the organisation is refused with the reason.
@@ -16,6 +20,7 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- Streaming stations: parametric stereo is no longer left to the encoder at 48 kbit/s or less; it is only used when chosen, and DAB+ at those rates is coded with SBR.
 - Streaming stations: the wait before a failed source is tried again doubles (`retry_s` 2 up to `retry_max_s` 120 seconds; `probe_s` up to `probe_max_s`) instead of staying fixed; a playlist gives its next entry at each new try.
 - Streaming stations: the clock of a live stream is followed by leaving out or repeating single samples.
 - Streaming stations: `sbr` of a station is given to the encoder only above 48 kbit/s; at 48 or less the encoder chooses and keeps parametric stereo.
