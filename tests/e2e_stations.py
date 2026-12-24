@@ -180,11 +180,21 @@ def main() -> None:
         print(f"listen: {len(sound)} bytes; audio output: {len(played)} bytes")
 
         time.sleep(20)  # the label and the slide are carried in the PAD
-        eti = take_eti(15)
+        eti = take_eti(25)
+        seen: dict = {}  # X-PAD application types of sub-channel 1, to say what arrived if the slide does not
+        from synwave_tools import pad as pad_module
+        sub_field = pad_module.PadDecoder._sub_field
+
+        def counted(self, application, data):
+            seen[(application, len(data))] = seen.get((application, len(data)), 0) + 1
+            sub_field(self, application, data)
+
+        pad_module.PadDecoder._sub_field = counted
         for ident in range(1, COUNT + 1):
             data, bitrate, transport = decoder.subchannel_of_eti(io.BytesIO(eti), ident)
             if transport["errors"] or bitrate != 96:
                 fail(f"ETI of sub-channel {ident}: {transport['errors']} errors, {bitrate} kbit/s {transport['issues']}")
+            seen.clear()
             found, _, pads = decoder.decode(data, bitrate)
             labels = [label["text"] for label in pads.labels]
             if found["counts"]["superframes"] < 80 or found["counts"]["access_unit_crc_errors"]:
@@ -193,7 +203,10 @@ def main() -> None:
                 fail(f"label of sub-channel {ident}: {labels} {found['pad']}")
             if ident == 1:
                 if not pads.slides:
-                    fail(f"no slide in sub-channel 1: {pads.errors}")
+                    slides = folder / "out" / "run" / "station_1" / "slides"
+                    files = [(item.name, item.stat().st_size) for item in slides.iterdir()]
+                    fail(f"no slide in sub-channel 1: {pads.errors} {found['pad']}; (application, bytes): {sorted(seen.items())}; "
+                         f"slides folder: {files}")
                 print(f"slide received: {len(pads.slides[0]['data'])} bytes")
             print(f"sub-channel {ident}: {found['counts']['superframes']} super frames, label '{labels[-1]}'")
         (folder / "sample.eti").write_bytes(eti)
