@@ -241,6 +241,33 @@ def main() -> None:
         call("POST", "/stations", {"name": "Test Radio 10", "url": f"{base}/main/10"}, token=token)
         wait_for(token, all_on_air, "station 10 did not come back")
         print("station removed and added again")
+
+        # A person changes the multiplex: its name, a DAB (MPEG Layer II) station, the order; saves it, empties it, loads it.
+        call("PUT", "/ensemble", {"label": "Edited mux", "id": "E1C1", "ecc": "E2"}, token=token)
+        call("PUT", "/stations/1", {"codec": "dab", "bitrate_kbps": 128}, token=token)
+        call("POST", "/order", {"ids": [2, 1, *range(3, COUNT + 1)]}, token=token)
+        wait_for(token, lambda r: r["ensemble"]["label"] == "Edited mux" and all_on_air(r), "the edited multiplex is not on air")
+        time.sleep(5)
+        data, bitrate, transport = decoder.subchannel_of_eti(io.BytesIO(take_eti(3)), 1)
+        if transport["errors"] or bitrate != 128 or not any(data):
+            fail(f"DAB audio of sub-channel 1: {transport['errors']} errors, {bitrate} kbit/s {transport['issues']}")
+        print(f"DAB (Layer II) sub-channel at {bitrate} kbit/s, {len(data)} bytes")
+        call("POST", "/setups", {"action": "save", "name": "Bench"}, token=token)
+        call("POST", "/output", {"running": False}, token=token)
+        wait_for(token, lambda r: r["output"] is False and not r["alarms"]
+                 and all(item["levels"] and item["levels"]["peak_l"] > -40 for item in r["stations"]),
+                 "with the output stopped the streams are not measured")
+        call("POST", "/setups", {"action": "new"}, token=token)
+        wait_for(token, lambda r: not r["stations"], "the multiplex was not emptied")
+        call("POST", "/preview", {"url": f"{base}/main/5"}, token=token)
+        wait_for(token, lambda r: r["preview"] and r["preview"]["levels"] and r["preview"]["levels"]["peak_l"] > -40,
+                 "no levels of the stream under test")
+        call("POST", "/preview", {}, token=token)
+        call("POST", "/setups", {"action": "load", "name": "Bench"}, token=token)
+        call("POST", "/output", {"running": True}, token=token)
+        wait_for(token, lambda r: all_on_air(r) and r["setup"] == {"name": "Bench", "modified": False},
+                 "the saved multiplex did not come back")
+        print("ensemble, DAB station, order, save, stop, empty, preview, load and start")
     finally:
         service.terminate()
         try:

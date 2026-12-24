@@ -89,6 +89,76 @@ class Model(unittest.TestCase):
         self.assertNotIn("[subchannel 2]", text)
 
 
+class Editing(unittest.TestCase):
+    def station(self, **more):
+        return {"name": "One", "url": "http://example.org/1", **more}
+
+    def test_dab_and_dab_plus_protection_and_capacity(self):
+        mp2 = model.station(self.station(codec="dab", bitrate_kbps=128, protection=2), 1)
+        self.assertEqual((model.units(mp2), model.units(model.station(self.station(), 2))), (128, 72))
+        text = model.multiplex_text(ENSEMBLE, [mp2])
+        self.assertIn("component = 1 dab\n", text)
+        self.assertIn("level = 2", text)
+        for change, code in (({"codec": "dab", "bitrate_kbps": 72}, "bitrate_dab"), ({"codec": "mp3"}, "codec"),
+                             ({"codec": "dab", "sbr": True}, "sbr_dab"), ({"protection": 5}, "range")):
+            with self.assertRaises(model.StationError) as raised:
+                model.station(self.station(**change), 1)
+            self.assertEqual(raised.exception.code, code)
+        self.assertEqual(model.station(self.station(bitrate_kbps=104), 1)["bitrate_kbps"], 104)
+        config = dict(stations.DEFAULTS)
+        self.assertIn("--dab", stations.encoder_commands(config, mp2, Path("run"))[0])
+
+    def test_the_ensemble_is_checked(self):
+        good = {"label": "Mi Multiplex", "id": "e1c1", "ecc": "e2"}
+        self.assertEqual(model.ensemble(good), {"label": "Mi Multiplex", "short_label": "Mi", "id": "E1C1", "ecc": "E2"})
+        for change, field in (({"label": "Ñ"}, "ensemble_label"), ({"label": "x" * 17}, "ensemble_label"),
+                              ({"short_label": "zzz"}, "ensemble_short_label"), ({"id": "0000"}, "ensemble_id"),
+                              ({"ecc": "1"}, "ecc")):
+            with self.assertRaises(model.StationError) as raised:
+                model.ensemble({**good, **change})
+            self.assertEqual(raised.exception.field, field)
+
+    def test_order_and_whole_setups(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = model.Store(Path(folder) / "stations.json")
+            store.add(self.station())
+            store.add(self.station(name="Two"))
+            store.order([2, 1])
+            self.assertEqual([item["id"] for item in model.Store(store.path).stations], [2, 1])
+            with self.assertRaises(model.StationError):
+                store.order([2])
+            logos = Path(folder) / "logos"
+            logos.mkdir()
+            (logos / "1.upload").write_bytes(b"picture")
+            setups = model.Setups(Path(folder) / "setups")
+            setups.write("Sunday", None, store.stations, logos)
+            with self.assertRaises(model.StationError) as raised:
+                setups.write("sunday", None, store.stations, logos)
+            self.assertEqual(raised.exception.code, "setup_exists")
+            kept = setups.read("Sunday")
+            self.assertEqual([item["id"] for item in kept["stations"]], [2, 1])
+            self.assertEqual((kept["logos"] / "1.upload").read_bytes(), b"picture")
+            self.assertEqual(setups.list(), [{"name": "Sunday", "stations": 2, "used_cu": 144}])
+            for wrong in ("../x", ".x", "", "a/b"):
+                with self.assertRaises(model.StationError):
+                    setups.read(wrong)
+            setups.delete("Sunday")
+            self.assertEqual(setups.list(), [])
+
+    def test_the_meter_holds_peaks_and_marks_clipping_and_silence(self):
+        meter = audio.Meter()
+        meter.add(array.array("h", [32767, 1000] * (audio.CHUNK // 4)).tobytes())
+        for _ in range(20):
+            meter.add(audio.SILENCE)
+        levels = meter.levels()
+        self.assertEqual((levels["clip_l"], levels["clip_r"], levels["silent"], levels["hold_l"]), (True, False, True, 0.0))
+        self.assertLess(levels["peak_l"], -80)
+        for _ in range(200):
+            meter.add(audio.SILENCE)
+        self.assertFalse(meter.levels()["clip_l"])
+        self.assertLess(meter.levels()["hold_l"], -20)
+
+
 class FakeDecoder:
     def __init__(self, clock, kind):
         self.clock, self.kind = clock, kind
@@ -289,7 +359,8 @@ class Api(unittest.TestCase):
         self.assertFalse(report["on_air_rf"])
         self.assertEqual(report["capacity"], {"used": 72, "total": 864})
         entry = report["stations"][0]
-        self.assertEqual((entry["on_air"], entry["levels"]["peak_l"], entry["label_on_air"]), ("silence", -90.0, "Hello"))
+        # No source sounds, so there are no levels: silence that was made here is not shown as a measurement.
+        self.assertEqual((entry["on_air"], entry["levels"], entry["label_on_air"]), ("silence", None, "Hello"))
         status, body = self.ask("POST", "/stations", {"name": "Bad", "url": "file:///x"})
         self.assertEqual((status, json.loads(body)["field"]), (400, "url"))
         self.assertEqual(self.ask("POST", "/monitor", {"station": 7})[0], 404)
@@ -304,6 +375,30 @@ class Api(unittest.TestCase):
         self.assertEqual(self.ask("GET", "/stations/1/logo"), (200, picture))
         self.assertEqual(self.ask("DELETE", "/stations/1/logo")[0], 200)
         self.assertEqual(self.ask("GET", "/stations/1/logo")[0], 404)
+
+    def test_a_whole_multiplex_is_made_and_changed_through_the_api(self):
+        status, body = self.ask("PUT", "/ensemble", {"label": "Mi Multiplex", "id": "E1C1", "ecc": "E2"})
+        self.assertEqual(status, 200, body)
+        self.ask("POST", "/stations", {"name": "One", "url": "http://127.0.0.1:1/a"})
+        self.ask("POST", "/stations", {"name": "Two", "url": "http://127.0.0.1:1/b", "codec": "dab", "bitrate_kbps": 128})
+        self.assertEqual(self.ask("POST", "/order", {"ids": [2, 1]})[0], 200)
+        self.assertEqual(self.ask("POST", "/setups", {"action": "save", "name": "Test"})[0], 200)
+        report = json.loads(self.ask("GET", "/status")[1])
+        self.assertEqual((report["ensemble"]["label"], report["setup"], report["output"]),
+                         ("Mi Multiplex", {"name": "Test", "modified": False}, True))
+        self.assertEqual([item["id"] for item in report["stations"]], [2, 1])
+        self.assertEqual(self.ask("POST", "/output", {"running": False})[0], 200)
+        self.assertFalse(self.service.chain_settings()[2])
+        self.assertEqual(self.ask("POST", "/setups", {"action": "new"})[0], 200)
+        self.assertEqual(json.loads(self.ask("GET", "/status")[1])["stations"], [])
+        self.assertEqual(self.ask("POST", "/setups", {"action": "load", "name": "Test"})[0], 200)
+        self.assertEqual(len(json.loads(self.ask("GET", "/status")[1])["stations"]), 2)
+        status, body = self.ask("POST", "/setups", {"action": "load", "name": "No"})
+        self.assertEqual((status, json.loads(body)["code"]), (400, "setup_missing"))
+        status, body = self.ask("POST", "/preview", {"url": "http://127.0.0.1:1/c"})
+        self.assertEqual(status, 200, body)
+        self.assertIsNone(json.loads(self.ask("GET", "/levels")[1])["preview"]["levels"])
+        self.assertEqual(self.ask("POST", "/preview", {})[0], 200)
 
     def test_the_chain_settings_follow_the_list(self):
         self.ask("POST", "/stations", {"name": "One", "url": "http://127.0.0.1:1/a"})

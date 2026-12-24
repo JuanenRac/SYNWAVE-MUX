@@ -47,6 +47,7 @@ SLIDE_MAX = 50 * 1024  # bytes of a slide of the simple profile
 BODY_MAX = 16 * 1024
 LISTENERS_MAX = 8
 EVENTS_KEPT = 100
+PREVIEW_S = 60.0  # how long a stream is listened to before it is added
 PAD_BYTES = 58
 
 
@@ -201,14 +202,16 @@ def encoder_commands(config: dict, item: dict, run: Path) -> tuple:
     port = int(config["encoder_port_base"]) + item["id"]
     pad = f"synwave{os.getpid()}s{item['id']}"
     values = {"bitrate": item["bitrate_kbps"], "port": port, "pad_id": pad, "id": item["id"],
-              "dls": str(run / "dls.txt"), "slides": str(run / "slides"), "sbr": int(item["sbr"])}
+              "dls": str(run / "dls.txt"), "slides": str(run / "slides"), "sbr": int(item["sbr"]), "codec": item["codec"]}
     if config["encoder"] == "none":
         return None, None
     if config["encoder"] == "custom":
         return [part.format(**values) for part in shlex.split(config["encoder_command"])], None
     encoder = [config["audioenc_program"], "-i", "-", "-f", "raw", "-b", str(item["bitrate_kbps"]), "-r", "48000",
                "-c", "2", "-e", f"tcp://127.0.0.1:{port}", "-p", str(PAD_BYTES), "-P", pad]
-    if item["sbr"]:
+    if item["codec"] == "dab":
+        encoder.append("--dab")  # MPEG-1 Layer II
+    elif item["sbr"]:
         encoder.append("--sbr")  # HE-AAC without parametric stereo; without it ODR-AudioEnc chooses from the bit rate
     padder = [config["padenc_program"], "-o", pad, "-t", str(run / "dls.txt"), "-d", str(run / "slides"), "-s", "10"]
     return encoder, padder
@@ -321,7 +324,7 @@ class Channel:
     def tick(self) -> bytes:
         chunk = self.selector.frame()
         self.meter.add(chunk)
-        if self.encoder is not None:
+        if self.encoder is not None and self.service.store.output:
             self.encoder.put(chunk)
         for listener in list(self.listeners):
             try:
@@ -331,9 +334,10 @@ class Channel:
         return chunk
 
     def housekeeping(self) -> None:
-        for program in (self.encoder, self.padder):
-            if program is not None:
-                program.supervise()
+        if self.service.store.output:
+            for program in (self.encoder, self.padder):
+                if program is not None:
+                    program.supervise()
         self.write_label()
         if self.selector.on_air != self.on_air:
             self.on_air = self.selector.on_air
@@ -354,17 +358,71 @@ class Channel:
             found.append({"code": on_air.upper(), "severity": "warning"})
         if self.selector.dead_air:
             found.append({"code": "DEAD_AIR", "severity": "warning"})
+        if not self.service.store.output:
+            return found  # no encoder runs while the output is stopped
         if self.encoder is not None and not self.encoder.running():
             found.append({"code": "ENCODER", "severity": "critical"})
         elif mux_state in ("stale", "silent") and self.encoder is not None:
             found.append({"code": "MUX_INPUT", "severity": "warning"})
         return found
 
+    def levels(self):
+        """The levels of what was decoded, or None while there is no audio of any source: nothing is made up."""
+        return None if self.selector.on_air == "silence" else self.meter.levels()
+
+    def stop_programs(self) -> None:
+        for program in (self.encoder, self.padder):
+            if isinstance(program, Sink):
+                if program.process is not None:
+                    try:
+                        program.process.kill()
+                        program.process.wait(5)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+                    program.process, program.due = None, 0.0
+            elif program is not None:
+                program.close()
+
     def close(self) -> None:
         self.selector.stop()
         for program in (self.encoder, self.padder):
             if program is not None:
                 program.close()
+
+
+class Preview:
+    """A stream listened to and measured without being part of the multiplex, for a short while."""
+
+    def __init__(self, service: "Service", item: dict, sources: list):
+        config = service.config
+        self.name, self.station, self.url = item["name"], item["id"], item["url"]
+        self.selector = audio.Selector(
+            sources, lambda kind, spec: audio.Decoder(spec, kind == "file", item["loudness"], config["ffmpeg_program"]).start(),
+            stall_s=float(config["stall_s"]), dead_air_s=float(config["dead_air_s"]), retry_s=float(config["retry_s"]),
+            probe_s=float(config["probe_s"]))
+        self.meter = audio.Meter()
+        self.listeners: list = []
+        self.ends = time.monotonic() + PREVIEW_S
+
+    def tick(self) -> None:
+        chunk = self.selector.frame()
+        self.meter.add(chunk)
+        for listener in list(self.listeners):
+            try:
+                listener.put_nowait(chunk)
+            except queue.Full:
+                pass
+
+    def report(self) -> dict:
+        decoder = self.selector.decoder
+        heard = self.selector.on_air != "silence"
+        return {"station": self.station, "name": self.name, "url": self.url, "on_air": self.selector.on_air,
+                "title": decoder.title if decoder is not None else "", "failed": self.selector.failed_round,
+                "levels": self.meter.levels() if heard else None,
+                "seconds_left": max(0, int(self.ends - time.monotonic()))}
+
+    def close(self) -> None:
+        self.selector.stop()
 
 
 class Service:
@@ -377,6 +435,9 @@ class Service:
         if not path.is_file() and config["seed_file"]:
             path.write_bytes(Path(config["seed_file"]).read_bytes())
         self.store = model.Store(path)
+        self.setups = model.Setups(self.data / "setups")
+        self.saved = self.setups.list()
+        self.preview = None
         self.lock = threading.RLock()
         self.render_lock = threading.Lock()  # rendering a slide must not hold up the clock
         self.channels: dict = {}
@@ -420,6 +481,125 @@ class Service:
             entry = self.store.change(ident, data)
             self.apply()
             return entry
+
+    # ------------------------------------------------- ensemble, order, output
+
+    def naming(self) -> dict:
+        """The ensemble a person named, else the one of the settings file."""
+        config = self.config
+        return dict(self.store.ensemble or {"label": config["ensemble_label"], "short_label": config["ensemble_short_label"],
+                                            "id": config["ensemble_id"], "ecc": config["ecc"]})
+
+    def set_ensemble(self, data: dict) -> dict:
+        with self.lock:
+            merged = {**self.naming(), **data}
+            if "label" in data and "short_label" not in data:
+                merged.pop("short_label")
+            self.store.ensemble = model.ensemble(merged)
+            self.store.save()
+            self.apply()
+            return dict(self.store.ensemble)
+
+    def order(self, idents) -> None:
+        with self.lock:
+            self.store.order(idents)
+            self.apply()
+
+    def set_output(self, running) -> None:
+        """Starts or stops the multiplexer and the encoders; the streams keep being decoded and measured."""
+        if not isinstance(running, bool):
+            raise model.StationError("running", "true or false", "boolean")
+        with self.lock:
+            self.store.output = running
+            self.store.save()
+            if not running:
+                for channel in self.channels.values():
+                    channel.stop_programs()
+            self.chain_due = 0.0
+
+    # ---------------------------------------------------------------- setups
+
+    def modified(self) -> bool:
+        """Whether the multiplex differs from the saved one it comes from."""
+        if self.store.setup is None:
+            return True
+        try:
+            kept = self.setups.read(self.store.setup)
+        except (model.StationError, OSError, ValueError):
+            return True
+        return kept["stations"] != self.store.stations or (kept["ensemble"] or self.naming()) != self.naming()
+
+    def _replace(self, stations: list, naming, logos, name) -> None:
+        for channel in self.channels.values():
+            channel.close()
+        self.channels.clear()
+        for picture in (self.data / "logos").iterdir():
+            picture.unlink(missing_ok=True)
+        for picture in (logos.iterdir() if logos is not None and logos.is_dir() else []):
+            (self.data / "logos" / picture.name).write_bytes(picture.read_bytes())
+        self.store.stations, self.store.ensemble, self.store.setup = stations, naming, name
+        self.store.save()
+        self.apply()
+
+    def setup(self, data: dict) -> dict:
+        """save, load, delete, duplicate and new (empty) whole multiplexes."""
+        action = data.get("action")
+        overwrite = data.get("overwrite") is True
+        with self.lock:
+            if action == "new":
+                self._replace([], self.naming(), None, None)
+            elif action == "save":
+                name = model.setup_name(data.get("name"))
+                self.setups.write(name, self.naming(), self.store.stations, self.data / "logos", overwrite)
+                self.store.setup = name
+                self.store.save()
+            elif action == "load":
+                kept = self.setups.read(data.get("name"))
+                self._replace(kept["stations"], kept["ensemble"], kept["logos"], kept["name"])
+            elif action == "duplicate":
+                kept = self.setups.read(data.get("name"))
+                self.setups.write(data.get("to"), kept["ensemble"], kept["stations"], kept["logos"], overwrite)
+            elif action == "delete":
+                self.setups.delete(data.get("name"))
+                if self.store.setup is not None and self.store.setup.lower() == str(data.get("name")).strip().lower():
+                    self.store.setup = None
+                    self.store.save()
+            else:
+                raise model.StationError("action", "save, load, duplicate, delete or new", "action")
+            self.saved = self.setups.list()
+            return {"setup": {"name": self.store.setup, "modified": self.modified()}, "setups": self.saved}
+
+    # --------------------------------------------------------------- preview
+
+    def set_preview(self, data: dict) -> dict:
+        """{"station": N} or {"url": "http://..."} starts it, {} stops it."""
+        item = None
+        if data.get("station") is not None:
+            found = self.store.find(data["station"]) if type(data["station"]) is int else None
+            if found is None:
+                raise KeyError(data["station"])
+            item = found
+        elif data.get("url"):
+            item = {**model.station({"name": "preview", "url": data["url"]}, 1), "id": None}
+        with self.lock:
+            if self.preview is not None:
+                self.preview.close()
+                self.preview = None
+            if item is None:
+                return {"preview": None}
+            sources = [(kind, value) for kind, value in (("main", item["url"]), ("backup", item["backup_url"])) if value]
+            if item["fallback_file"]:
+                sources.append(("file", str(self.data / "media" / item["fallback_file"])))
+            self.preview = Preview(self, item, sources)
+            return {"preview": self.preview.report()}
+
+    def levels(self) -> dict:
+        """Only what a meter needs, small enough to be asked many times each second."""
+        with self.lock:
+            return {"timestamp": now_text(), "measured": True,
+                    "stations": [{"id": ident, "on_air": channel.selector.on_air, "levels": channel.levels()}
+                                 for ident, channel in self.channels.items()],
+                    "preview": None if self.preview is None else self.preview.report()}
 
     def remove(self, ident: int) -> None:
         with self.lock:
@@ -492,7 +672,7 @@ class Service:
 
     def listen(self, ident: int) -> queue.Queue:
         with self.lock:
-            channel = self.channels.get(ident)
+            channel = self.preview if ident == 0 else self.channels.get(ident)
             if channel is None:
                 raise KeyError(ident)
             if sum(len(c.listeners) for c in self.channels.values()) >= LISTENERS_MAX:
@@ -503,7 +683,7 @@ class Service:
 
     def unlisten(self, ident: int, found) -> None:
         with self.lock:
-            channel = self.channels.get(ident)
+            channel = self.preview if ident == 0 else self.channels.get(ident)
             if channel is not None and found in channel.listeners:
                 channel.listeners.remove(found)
 
@@ -514,10 +694,9 @@ class Service:
         lto = config["lto_half_hours"]
         if lto == "auto":
             lto = str(int(time.localtime().tm_gmtoff // 1800))
-        ensemble = {"id": config["ensemble_id"], "label": config["ensemble_label"], "ecc": config["ecc"],
-                    "short_label": config["ensemble_short_label"], "lto_half_hours": lto}
+        naming = {**self.naming(), "lto_half_hours": lto}
         active = [item for item in self.store.stations if item["enabled"]]
-        multiplex = model.multiplex_text(ensemble, active)
+        multiplex = model.multiplex_text(naming, active)
         lines = ["multiplex_file = multiplex.conf", f"mux_program = {config['mux_program']}", "data_dir = .",
                  f"statistics_file = {config['statistics_file']}", "mux.eti_file = out.eti", "mux.edi_file = out.edi"]
         lines += [f"source.{item['id']} = tcp:127.0.0.1:{int(config['encoder_port_base']) + item['id']}" for item in active]
@@ -527,7 +706,7 @@ class Service:
         if config["edi_udp"]:
             address, _, port = config["edi_udp"].rpartition(":")
             lines += ["mux.udp_enabled = true", f"mux.udp_address = {address}", f"mux.udp_port = {port}"]
-        return multiplex, "\n".join(lines) + "\n", bool(active)
+        return multiplex, "\n".join(lines) + "\n", bool(active) and self.store.output
 
     def supervise_chain(self) -> None:
         if time.monotonic() < self.chain_due:
@@ -581,27 +760,30 @@ class Service:
         with self.lock:
             stations = []
             alarms = []
+            modified = self.modified()
             for item in self.store.stations:
                 channel = self.channels.get(item["id"])
-                entry = {**item, "logo": self.logo(item["id"])[0], "on_air": "off", "title": "", "label_on_air": "",
+                entry = {**item, "capacity_units": model.units(item), "logo": self.logo(item["id"])[0], "on_air": "off", "title": "", "label_on_air": "",
                          "levels": None, "mux_input": None, "switches": 0, "stream_name": "", "stream_genre": "",
                          "alarms": []}
                 if channel is not None:
                     decoder = channel.selector.decoder
                     headers = decoder.headers if decoder is not None else {}
                     entry.update(on_air=channel.selector.on_air, title=channel.title, label_on_air=channel.label or "",
-                                 levels=channel.meter.levels(), mux_input=inputs.get(item["id"]),
+                                 levels=channel.levels(), mux_input=inputs.get(item["id"]),
                                  switches=channel.selector.switches, stream_name=headers.get("icy-name", ""),
                                  stream_genre=headers.get("icy-genre", ""), alarms=channel.alarms(inputs.get(item["id"])))
                     alarms += [{**alarm, "station": item["id"]} for alarm in entry["alarms"]]
                 stations.append(entry)
-            if self.channels and report.get("state") not in ("running", "starting"):
+            if self.channels and self.store.output and report.get("state") not in ("running", "starting"):
                 alarms.append({"code": "CHAIN", "severity": "critical", "station": None})
             return {"service": "synwave-stations", "timestamp": now_text(),
                     # Software on this computer with real audio; there is no radio output.
                     "on_air_rf": False, "channel": self.config["channel"], "encoder": self.config["encoder"],
                     "sbr_available": sbr_available(self.config),
-                    "ensemble": {"id": self.config["ensemble_id"], "label": self.config["ensemble_label"]},
+                    "ensemble": self.naming(), "mode": "I", "output": self.store.output,
+                    "setup": {"name": self.store.setup, "modified": modified}, "setups": self.saved,
+                    "preview": None if self.preview is None else self.preview.report(),
                     "capacity": {"used": model.capacity(self.store.stations), "total": model.CAPACITY_UNITS},
                     "monitor": self.monitor_id,
                     "chain": {"state": report.get("state"), "frames": mux.get("frames"), "alarms": mux.get("alarms")},
@@ -625,6 +807,8 @@ class Service:
                     chunk = channel.tick()
                     if ident == self.monitor_id and self.monitor is not None:
                         self.monitor.put(chunk)
+                if self.preview is not None:
+                    self.preview.tick()
 
     def housekeeping(self) -> None:
         with self.lock:
@@ -632,12 +816,18 @@ class Service:
                 channel.housekeeping()
             if self.monitor is not None:
                 self.monitor.supervise()
+            if self.preview is not None and time.monotonic() > self.preview.ends:
+                self.preview.close()
+                self.preview = None
         self.supervise_chain()
 
     def stop(self) -> None:
         self.stopping.set()
         with self.lock:
             self.set_monitor(None)
+            if self.preview is not None:
+                self.preview.close()
+                self.preview = None
             for channel in self.channels.values():
                 channel.close()
             self.channels.clear()
@@ -727,6 +917,20 @@ def handler_of(service: Service, token: str):
             try:
                 if method == "GET" and path == "/status":
                     return self.answer(200, service.status())
+                if method == "GET" and path == "/levels":
+                    return self.answer(200, service.levels())
+                if method == "PUT" and path == "/ensemble":
+                    return self.answer(200, service.set_ensemble(self.json_body()))
+                if method == "POST" and path == "/output":
+                    service.set_output(self.json_body().get("running"))
+                    return self.answer(200, {"output": service.store.output})
+                if method == "POST" and path == "/order":
+                    service.order(self.json_body().get("ids"))
+                    return self.answer(200, {"ids": [item["id"] for item in service.store.stations]})
+                if method == "POST" and path == "/setups":
+                    return self.answer(200, service.setup(self.json_body()))
+                if method == "POST" and path == "/preview":
+                    return self.answer(200, service.set_preview(self.json_body()))
                 if method == "POST" and path == "/stations":
                     return self.answer(201, service.add(self.json_body()))
                 if method == "POST" and path == "/monitor":
@@ -760,7 +964,8 @@ def handler_of(service: Service, token: str):
                         return self.answer(200, {"removed": ident})
                 return self.answer(404, {"error": "NOT_FOUND"})
             except model.StationError as error:
-                return self.answer(400, {"error": "INVALID", "field": error.field, "message": str(error)})
+                return self.answer(400, {"error": "INVALID", "field": error.field, "code": error.code, "params": error.params,
+                                         "message": str(error)})
             except KeyError:
                 return self.answer(404, {"error": "NOT_FOUND"})
             except OSError as error:

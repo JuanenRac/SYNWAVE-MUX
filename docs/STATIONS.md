@@ -48,16 +48,34 @@ On the loopback address, every request with `Authorization: Bearer <token of tok
 
 | Request | What it does |
 |---|---|
-| `GET /status` | stations, what each one plays, levels, title, alarms, state of the multiplexer |
+| `GET /status` | ensemble, stations, what each one plays, levels, title, alarms, capacity, saved multiplexes, state of the multiplexer |
+| `GET /levels` | only the levels (and the stream under test), small enough to be asked many times each second |
+| `PUT /ensemble` | `label`, `short_label`, `id` (EId), `ecc` |
 | `POST /stations`, `PUT /stations/N`, `DELETE /stations/N` | add, change, remove |
+| `POST /order` `{"ids": [...]}` | order of the services; every station once |
+| `POST /output` `{"running": true or false}` | start or stop the multiplexer and the encoders |
+| `POST /setups` `{"action": ..., "name": ...}` | `save`, `load`, `delete`, `duplicate` (with `to`) or `new` (empty); `overwrite` to replace |
+| `POST /preview` `{"url": ...}`, `{"station": N}` or `{}` | measure a stream for a minute without adding it, or stop |
 | `PUT`, `GET`, `DELETE /stations/N/logo` | picture given by hand (PNG, JPEG, GIF or WebP) |
-| `GET /listen/N` | the audio of a station: 16 bit PCM, 48 kHz, stereo |
+| `GET /listen/N` | the audio of a station (0: the stream under test): 16 bit PCM, 48 kHz, stereo |
 | `POST /monitor` `{"station": N or null}` | play it on the audio output of this computer |
 
 A station has `name`, `label` (16 characters without accents), `short_label`, `url`, `backup_url`, `fallback_file` (a
 file name in `data_dir/media`), `text`, `genre` (programme type 0 to 31), `language` (code of ETSI TS 101 756, 10 is
-Spanish), `sid` (four hexadecimal digits), `bitrate_kbps` (96), `loudness`, `enabled`, `logo_from_stream` and `sbr` (false). With equal
-protection 3-A a station of 96 kbit/s takes 72 of the 864 capacity units, so twelve fit.
+Spanish), `sid` (four hexadecimal digits), `codec` (`dab+`, or `dab` for MPEG-1 Layer II), `bitrate_kbps` (96),
+`protection` (1 to 4 for EEP 1-A to 4-A, 3 as shipped), `loudness`, `enabled`, `logo_from_stream` and `sbr` (false).
+Capacity units for each 8 kbit/s: 12, 8, 6 or 4 with 1-A to 4-A, of 864. With 3-A a station of 96 kbit/s takes 72, so
+twelve fit. DAB (Layer II, stereo) takes 64, 96, 112, 128, 160 or 192 kbit/s and has no SBR.
+
+A refused request answers 400 with `field`, `code`, `params` and `message`.
+
+**What interrupts the output.** A change of the ensemble, of the order, of labels, programme type, language, bit rate,
+codec or protection, adding, removing or loading restarts the multiplexer: the ETI and EDI outputs stop for a few
+seconds. A change of address, text or loudness restarts only the audio of that station. Stations changed through the API
+are applied at once; a saved multiplex is a copy and changes only when it is saved again.
+
+**Levels** are measured on the decoded audio that goes to the encoder (after loudness levelling): peak of the last
+120 ms, RMS of about 0.3 s, peak held 1.5 s, full scale mark of 2 s. A station without audio has none.
 
 ## HE-AAC (SBR)
 

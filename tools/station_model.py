@@ -3,32 +3,39 @@
 # Copyright (C) 2026 JuanenRac (Electro Hobby 3D) <electrohobby3d@gmail.com>
 # GPL-3.0-or-later - see LICENSE
 # =============================================================================
-"""The streaming stations of one DAB+ multiplex: what a station is, what is refused, how it is stored and the multiplex
-configuration of synwave-muxd that follows from the list. No input or output besides the store file."""
+"""The streaming stations of one DAB/DAB+ multiplex: what the ensemble and a station are, what is refused (with a code a
+client can put into words), how the list and the saved setups are stored and the multiplex configuration of synwave-muxd
+that follows from it. No input or output besides the files of the data folder."""
 from __future__ import annotations
 
 import json
 import os
 import re
+import shutil
 import unicodedata
 from pathlib import Path
 from urllib.parse import urlsplit
 
 MAX_STATIONS = 16
 CAPACITY_UNITS = 864
-BITRATES = (32, 40, 48, 56, 64, 72, 80, 88, 96, 112, 128, 144, 160, 176, 192)
+CODECS = ("dab+", "dab")
+BITRATES = tuple(range(32, 193, 8))  # DAB+ (HE-AAC and AAC LC)
+MP2_BITRATES = (64, 96, 112, 128, 160, 192)  # DAB: MPEG-1 Layer II stereo at 48 kHz
+CU_PER_8K = {1: 12, 2: 8, 3: 6, 4: 4}  # equal error protection 1-A to 4-A
+SETUPS_MAX = 50
 DEFAULT_BITRATE = 96
 TEXT_MAX = 128  # bytes of the dynamic label
 FIELDS = ("name", "label", "short_label", "url", "backup_url", "fallback_file", "text", "genre", "language", "sid",
-          "bitrate_kbps", "loudness", "enabled", "logo_from_stream", "sbr")
+          "bitrate_kbps", "loudness", "enabled", "logo_from_stream", "sbr", "codec", "protection")
+ENSEMBLE_FIELDS = ("label", "short_label", "id", "ecc")
 
 
 class StationError(ValueError):
-    """Refused; `field` names what is wrong."""
+    """Refused; `field` names what is wrong, `code` why, `params` the numbers or names of the reason."""
 
-    def __init__(self, field: str, message: str):
+    def __init__(self, field: str, message: str, code: str = "invalid", **params):
         super().__init__(f"{field}: {message}")
-        self.field = field
+        self.field, self.code, self.params = field, code, params
 
 
 def plain(text: str) -> str:
@@ -63,7 +70,7 @@ def _text(data: dict, field: str, limit: int) -> str:
     if value is None:
         return ""
     if not isinstance(value, str) or len(value.encode("utf-8", "replace")) > limit or any(ord(c) < 32 for c in value):
-        raise StationError(field, f"text of at most {limit} bytes without control characters")
+        raise StationError(field, f"text of at most {limit} bytes without control characters", "text", limit=limit)
     return value.strip()
 
 
@@ -73,108 +80,166 @@ def _url(data: dict, field: str) -> str:
         return ""
     parts = urlsplit(value)
     if parts.scheme not in ("http", "https") or not parts.hostname or any(c.isspace() for c in value):
-        raise StationError(field, "an http or https address")
+        raise StationError(field, "an http or https address", "url")
     return value
 
 
 def _number(data: dict, field: str, low: int, high: int, default: int) -> int:
     value = data.get(field, default)
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-        raise StationError(field, f"a whole number from {low} to {high}")
+        raise StationError(field, f"a whole number from {low} to {high}", "range", low=low, high=high)
     return value
 
 
 def _flag(data: dict, field: str, default: bool) -> bool:
     value = data.get(field, default)
     if not isinstance(value, bool):
-        raise StationError(field, "true or false")
+        raise StationError(field, "true or false", "boolean")
     return value
 
 
 def station(data: dict, ident: int) -> dict:
     """A whole station from what a person wrote; `ident` is its sub-channel number."""
     if not isinstance(data, dict):
-        raise StationError("station", "an object")
+        raise StationError("station", "an object", "object")
     unknown = sorted(set(data) - set(FIELDS) - {"id"})
     if unknown:
-        raise StationError(unknown[0], "unknown field")
+        raise StationError(unknown[0], "unknown field", "unknown")
     name = _text(data, "name", 64)
     if not name:
-        raise StationError("name", "is required")
+        raise StationError("name", "is required", "required")
     label = _text(data, "label", 64) or plain(name)[:16].rstrip()
     if not label or len(label) > 16 or plain(label) != label:
-        raise StationError("label", "1 to 16 characters without accents")
+        raise StationError("label", "1 to 16 characters without accents", "label")
     short = _text(data, "short_label", 32) or short_of(label)
     if len(short) > 8 or not subsequence(short, label):
-        raise StationError("short_label", "at most 8 characters of the label, in order")
+        raise StationError("short_label", "at most 8 characters of the label, in order", "short_label")
     url = _url(data, "url")
     fallback = _text(data, "fallback_file", 128)
     if fallback and (fallback.startswith(".") or not re.fullmatch(r"[A-Za-z0-9 _.()-]+", fallback)):
-        raise StationError("fallback_file", "the name of a file of the media folder, without a path")
+        raise StationError("fallback_file", "the name of a file of the media folder, without a path", "file_name")
     if not url and not fallback:
-        raise StationError("url", "an address or a fallback file is required")
+        raise StationError("url", "an address or a fallback file is required", "no_source")
     sid = _text(data, "sid", 8).upper() or f"E{0x501 + ident:03X}"
     if not re.fullmatch(r"[0-9A-F]{4}", sid) or sid == "0000":
-        raise StationError("sid", "four hexadecimal digits")
+        raise StationError("sid", "four hexadecimal digits", "hex4")
+    codec = data.get("codec", "dab+")
+    if codec not in CODECS:
+        raise StationError("codec", "dab+ or dab", "codec")
     bitrate = _number(data, "bitrate_kbps", 32, 192, DEFAULT_BITRATE)
-    if bitrate not in BITRATES:
-        raise StationError("bitrate_kbps", "a multiple of 8 from 32 to 192")
+    if codec == "dab+" and bitrate not in BITRATES:
+        raise StationError("bitrate_kbps", "a multiple of 8 from 32 to 192", "bitrate")
+    if codec == "dab" and bitrate not in MP2_BITRATES:
+        raise StationError("bitrate_kbps", "DAB (MPEG Layer II, stereo) takes 64, 96, 112, 128, 160 or 192", "bitrate_dab")
+    if codec == "dab" and data.get("sbr") is True:
+        raise StationError("sbr", "SBR is part of DAB+ only", "sbr_dab")
     return {"id": ident, "name": name, "label": label, "short_label": short, "url": url, "backup_url": _url(data, "backup_url"),
             "fallback_file": fallback, "text": _text(data, "text", TEXT_MAX), "genre": _number(data, "genre", 0, 31, 0),
             "language": _number(data, "language", 0, 127, 0x0A), "sid": sid, "bitrate_kbps": bitrate,
             "loudness": _flag(data, "loudness", True), "enabled": _flag(data, "enabled", True),
-            "logo_from_stream": _flag(data, "logo_from_stream", True), "sbr": _flag(data, "sbr", False)}
+            "logo_from_stream": _flag(data, "logo_from_stream", True), "sbr": _flag(data, "sbr", False),
+            "codec": codec, "protection": _number(data, "protection", 1, 4, 3)}
+
+
+def ensemble(data: dict) -> dict:
+    """The name and the identifiers of the multiplex from what a person wrote."""
+    if not isinstance(data, dict):
+        raise StationError("ensemble", "an object", "object")
+    unknown = sorted(set(data) - set(ENSEMBLE_FIELDS))
+    if unknown:
+        raise StationError(unknown[0], "unknown field", "unknown")
+    label = _text(data, "label", 64)
+    if not label or len(label) > 16 or plain(label) != label:
+        raise StationError("ensemble_label", "1 to 16 characters without accents", "label")
+    short = _text(data, "short_label", 32) or short_of(label)
+    if len(short) > 8 or not subsequence(short, label):
+        raise StationError("ensemble_short_label", "at most 8 characters of the label, in order", "short_label")
+    eid = _text(data, "id", 8).upper()
+    if not re.fullmatch(r"[0-9A-F]{4}", eid) or eid == "0000":
+        raise StationError("ensemble_id", "four hexadecimal digits", "hex4")
+    ecc = _text(data, "ecc", 4).upper()
+    if not re.fullmatch(r"[0-9A-F]{2}", ecc) or ecc == "00":
+        raise StationError("ecc", "two hexadecimal digits", "hex2")
+    return {"label": label, "short_label": short, "id": eid, "ecc": ecc}
+
+
+def units(item: dict) -> int:
+    """Capacity units of one station with its error protection."""
+    return item["bitrate_kbps"] // 8 * CU_PER_8K[item.get("protection", 3)]
 
 
 def capacity(stations: list) -> int:
-    """Capacity units with equal error protection 3-A: six for every 8 kbit/s."""
-    return sum(item["bitrate_kbps"] // 8 * 6 for item in stations if item["enabled"])
+    return sum(units(item) for item in stations if item["enabled"])
 
 
 def check_list(stations: list) -> None:
     if len(stations) > MAX_STATIONS:
-        raise StationError("station", f"at most {MAX_STATIONS} stations")
+        raise StationError("station", f"at most {MAX_STATIONS} stations", "too_many", limit=MAX_STATIONS)
     seen: set = set()
     for item in stations:
         if item["sid"] in seen:
-            raise StationError("sid", f"{item['sid']} is used twice")
+            raise StationError("sid", f"{item['sid']} is used twice", "duplicate_sid", sid=item["sid"])
         seen.add(item["sid"])
     used = capacity(stations)
     if used > CAPACITY_UNITS:
-        raise StationError("bitrate_kbps", f"the multiplex is full: {used} of {CAPACITY_UNITS} capacity units")
+        raise StationError("bitrate_kbps", f"the multiplex is full: {used} of {CAPACITY_UNITS} capacity units", "capacity",
+                           used=used, total=CAPACITY_UNITS)
+
+
+def _stations_of(document) -> list:
+    """The checked stations of a stored document, in the order they are written."""
+    entries = document.get("stations") if isinstance(document, dict) else None
+    if not isinstance(entries, list):
+        raise StationError("stations", "a list")
+    found: list = []
+    for position, entry in enumerate(entries):
+        ident = entry.get("id", position + 1) if isinstance(entry, dict) else position + 1
+        if isinstance(ident, bool) or not isinstance(ident, int) or not 1 <= ident <= 63:
+            raise StationError("id", "a whole number from 1 to 63")
+        if any(item["id"] == ident for item in found):
+            raise StationError("id", f"{ident} is used twice")
+        found.append(station(entry, ident))
+    check_list(found)
+    return found
+
+
+def _write(path: Path, document: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
 
 
 class Store:
-    """The stations on disk, written whole or not at all."""
+    """The multiplex on disk, written whole or not at all: the stations in the order of the multiplex, the ensemble when a
+    person has named it, the name of the saved setup it comes from and whether the output is asked to run."""
 
     def __init__(self, path: Path):
         self.path = path
         self.stations: list = []
+        self.ensemble = None
+        self.setup = None
+        self.output = True
         if path.is_file():
-            self.stations = self.read(path)
+            document = json.loads(path.read_text(encoding="utf-8"))
+            self.stations = _stations_of(document)
+            if isinstance(document.get("ensemble"), dict):
+                self.ensemble = ensemble(document["ensemble"])
+            if isinstance(document.get("setup"), str):
+                self.setup = document["setup"]
+            self.output = document.get("output") is not False
 
     @staticmethod
     def read(path: Path) -> list:
-        document = json.loads(path.read_text(encoding="utf-8"))
-        entries = document.get("stations") if isinstance(document, dict) else None
-        if not isinstance(entries, list):
-            raise StationError("stations", "a list")
-        found: list = []
-        for position, entry in enumerate(entries):
-            ident = entry.get("id", position + 1) if isinstance(entry, dict) else position + 1
-            if isinstance(ident, bool) or not isinstance(ident, int) or not 1 <= ident <= 63:
-                raise StationError("id", "a whole number from 1 to 63")
-            if any(item["id"] == ident for item in found):
-                raise StationError("id", f"{ident} is used twice")
-            found.append(station(entry, ident))
-        check_list(found)
-        return sorted(found, key=lambda item: item["id"])
+        return _stations_of(json.loads(path.read_text(encoding="utf-8")))
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_name(self.path.name + ".tmp")
-        temporary.write_text(json.dumps({"stations": self.stations}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        os.replace(temporary, self.path)
+        document: dict = {"stations": self.stations, "output": self.output}
+        if self.ensemble is not None:
+            document["ensemble"] = self.ensemble
+        if self.setup is not None:
+            document["setup"] = self.setup
+        _write(self.path, document)
 
     def find(self, ident: int):
         return next((item for item in self.stations if item["id"] == ident), None)
@@ -183,11 +248,20 @@ class Store:
         taken = {item["id"] for item in self.stations}
         ident = next(number for number in range(1, 64) if number not in taken)
         entry = station({key: value for key, value in data.items() if key != "id"}, ident)
-        updated = sorted([*self.stations, entry], key=lambda item: item["id"])
+        if "sid" not in data or not data["sid"]:
+            entry["sid"] = self.free_sid(entry["sid"])
+        updated = [*self.stations, entry]
         check_list(updated)
         self.stations = updated
         self.save()
         return entry
+
+    def free_sid(self, wanted: str) -> str:
+        used = {item["sid"] for item in self.stations}
+        number = int(wanted, 16)
+        while f"{number:04X}" in used:
+            number = number % 0xFFFE + 1
+        return f"{number:04X}"
 
     def change(self, ident: int, data: dict) -> dict:
         before = self.find(ident)
@@ -214,18 +288,91 @@ class Store:
         self.stations = [item for item in self.stations if item["id"] != ident]
         self.save()
 
+    def order(self, idents) -> None:
+        """The order of the services in the multiplex: every station once."""
+        if (not isinstance(idents, list) or any(isinstance(n, bool) or not isinstance(n, int) for n in idents)
+                or sorted(idents) != sorted(item["id"] for item in self.stations)):
+            raise StationError("ids", "every station once", "order")
+        self.stations = [self.find(number) for number in idents]
+        self.save()
 
-def multiplex_text(ensemble: dict, stations: list) -> str:
-    """multiplex.conf of synwave-muxd for the enabled stations, one DAB+ sub-channel and one service each."""
+
+def setup_name(value) -> str:
+    """1 to 32 letters, digits, spaces and - _ . ; it does not start with a point."""
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9 _.-]{0,31}", value.strip()):
+        raise StationError("setup", "1 to 32 letters without accents, digits, spaces and - _ .", "setup_name")
+    return value.strip()
+
+
+class Setups:
+    """Whole multiplexes kept by name: the ensemble, the stations in their order and their logos."""
+
+    def __init__(self, folder: Path):
+        self.folder = folder
+
+    def _path(self, name: str) -> Path:
+        return self.folder / ("s-" + name.lower())
+
+    def read(self, name: str) -> dict:
+        path = self._path(setup_name(name)) / "setup.json"
+        if not path.is_file():
+            raise StationError("setup", f"there is no saved multiplex called {name}", "setup_missing", name=name)
+        document = json.loads(path.read_text(encoding="utf-8"))
+        found = document.get("ensemble")
+        return {"name": str(document.get("name", name)), "stations": _stations_of(document),
+                "ensemble": ensemble(found) if isinstance(found, dict) else None, "logos": path.parent / "logos"}
+
+    def exists(self, name: str) -> bool:
+        return (self._path(name) / "setup.json").is_file()
+
+    def write(self, name: str, ensemble_of, stations: list, logos, overwrite: bool = False) -> None:
+        name = setup_name(name)
+        if self.exists(name):
+            if not overwrite:
+                raise StationError("setup", f"a multiplex called {name} is saved already", "setup_exists", name=name)
+        elif len(self.list()) >= SETUPS_MAX:
+            raise StationError("setup", f"at most {SETUPS_MAX} saved multiplexes", "setup_full", limit=SETUPS_MAX)
+        target = self._path(name)
+        kept = target / "logos"
+        shutil.rmtree(kept, ignore_errors=True)
+        kept.mkdir(parents=True, exist_ok=True)
+        for item in stations:
+            for source in ("upload", "stream"):
+                picture = None if logos is None else logos / f"{item['id']}.{source}"
+                if picture is not None and picture.is_file():
+                    shutil.copyfile(picture, kept / picture.name)
+        document: dict = {"name": name, "stations": stations}
+        if ensemble_of is not None:
+            document["ensemble"] = ensemble_of
+        _write(target / "setup.json", document)
+
+    def delete(self, name: str) -> None:
+        self.read(name)
+        shutil.rmtree(self._path(setup_name(name)))
+
+    def list(self) -> list:
+        found = []
+        for path in sorted(self.folder.glob("s-*/setup.json")):
+            try:
+                document = json.loads(path.read_text(encoding="utf-8"))
+                stations = _stations_of(document)
+                found.append({"name": str(document["name"]), "stations": len(stations), "used_cu": capacity(stations)})
+            except (OSError, ValueError, KeyError, TypeError):
+                continue  # a damaged setup is not offered
+        return found
+
+
+def multiplex_text(naming: dict, stations: list) -> str:
+    """multiplex.conf of synwave-muxd for the enabled stations, one sub-channel and one service each, in their order."""
     active = [item for item in stations if item["enabled"]]
-    lines = ["[ensemble]", f"id = {ensemble['id']}", f"label = {ensemble['label']}", f"short_label = {ensemble['short_label']}",
-             f"ecc = {ensemble['ecc']}", f"lto_half_hours = {ensemble['lto_half_hours']}", "international_table = 1",
+    lines = ["[ensemble]", f"id = {naming['id']}", f"label = {naming['label']}", f"short_label = {naming['short_label']}",
+             f"ecc = {naming['ecc']}", f"lto_half_hours = {naming['lto_half_hours']}", "international_table = 1",
              "date_time = on"]
     for item in active:
-        lines += [f"[subchannel {item['id']}]", f"bitrate_kbps = {item['bitrate_kbps']}", "level = 3"]
+        lines += [f"[subchannel {item['id']}]", f"bitrate_kbps = {item['bitrate_kbps']}", f"level = {item.get('protection', 3)}"]
     for item in active:
         lines += [f"[service {item['sid']}]", f"label = {item['label']}", f"short_label = {item['short_label']}",
-                  f"component = {item['id']} dab+", "slideshow = on", f"programme_type = {item['genre']}"]
+                  f"component = {item['id']} {item.get('codec', 'dab+')}", "slideshow = on", f"programme_type = {item['genre']}"]
         if item["language"]:
             lines.append(f"language = {item['language']:02X}")
     return "\n".join(lines) + "\n"

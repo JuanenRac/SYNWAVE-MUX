@@ -35,25 +35,46 @@ def dbfs(value: float) -> float:
 
 
 class Meter:
-    """Peak and RMS of each channel over the last third of a second."""
+    """The level of the audio that goes to the encoder, measured on its samples, for each channel: peak of the last 120 ms,
+    RMS of the last third of a second, the highest peak of the last 1.5 s (held, then falling 20 dB each second), whether a
+    sample reached full scale in the last 2 s and whether it is dead air."""
+
+    PEAK_BLOCKS = 5
+    HOLD_BLOCKS = int(1.5 / FRAME_S)
+    CLIP_BLOCKS = int(2.0 / FRAME_S)
+    FALL = 10 ** (-20 * FRAME_S / 20)
 
     def __init__(self, window: int = 13):
         self.blocks: deque = deque(maxlen=window)
+        self.held = [0.0, 0.0]
+        self.age = [0, 0]
+        self.clipped = [0, 0]
 
     def add(self, chunk: bytes) -> int:
         samples = array.array("h", chunk)
         values = []
-        for channel in (samples[0::2], samples[1::2]):
+        for side, channel in enumerate((samples[0::2], samples[1::2])):
             peak = max(max(channel), -min(channel)) if channel else 0
+            if peak >= self.held[side]:
+                self.held[side], self.age[side] = peak, 0
+            else:
+                self.age[side] += 1
+                if self.age[side] > self.HOLD_BLOCKS:
+                    self.held[side] = max(peak, self.held[side] * self.FALL)
+            self.clipped[side] = self.CLIP_BLOCKS if peak >= 32767 else max(0, self.clipped[side] - 1)
             values += [peak, sum(map(operator.mul, channel, channel)) / max(1, len(channel))]
         self.blocks.append(values)
         return max(values[0], values[2])
 
     def levels(self) -> dict:
         blocks = list(self.blocks) or [[0, 0, 0, 0]]
-        return {"peak_l": dbfs(max(b[0] for b in blocks)), "peak_r": dbfs(max(b[2] for b in blocks)),
+        newest = blocks[-self.PEAK_BLOCKS:]
+        return {"peak_l": dbfs(max(b[0] for b in newest)), "peak_r": dbfs(max(b[2] for b in newest)),
                 "rms_l": dbfs(math.sqrt(sum(b[1] for b in blocks) / len(blocks))),
-                "rms_r": dbfs(math.sqrt(sum(b[3] for b in blocks) / len(blocks)))}
+                "rms_r": dbfs(math.sqrt(sum(b[3] for b in blocks) / len(blocks))),
+                "hold_l": dbfs(self.held[0]), "hold_r": dbfs(self.held[1]),
+                "clip_l": self.clipped[0] > 0, "clip_r": self.clipped[1] > 0,
+                "silent": max(max(b[0], b[2]) for b in blocks) < QUIET_PEAK}
 
 
 def stream_text(raw: bytes) -> str:
