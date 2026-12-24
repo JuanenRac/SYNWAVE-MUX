@@ -132,9 +132,11 @@ python3 tools/synwave_chain.py --config docs/examples/chain.conf
 
 The programs have to be in the `PATH` or be named with `encoder_program` and `mux_program`. Each sub-channel takes `silence` (DAB+ super frames of silent audio with the dynamic label), `external:FILE` (DAB+ from an encoder of your own), `file:PATH` (bytes already coded, DAB+ or Layer II) or `none`. There is no audio codec here, so a tone cannot be a source. ETI and EDI go to the files and local network ports written with `mux.` keys.
 
-A program that ends, or whose frame count stands still, is started again, waiting longer each time in a row. The statistics file is JSON replaced in one step: `state` (`starting`, `running`, `degraded`, `stopped`), for each program its `pid`, `restarts`, `stalls` and `last_exit`, and the state of the multiplexer and of each encoder (`null` when a program has not written one). `origin` is `SIMULATED`: nothing is on air. SYNWAVE-SERVER has no way to receive these statistics yet.
+A program that ends, or whose frame count stands still, is started again, waiting longer each time in a row. The statistics file is JSON replaced in one step: `state` (`starting`, `running`, `degraded`, `stopped`), for each program its `pid`, `restarts`, `stalls` and `last_exit`, and the state of the multiplexer and of each encoder (`null` when a program has not written one). It also carries the ensemble identifier and labels and the source and bit rate of each sub-channel, as configured when the service started. `origin` is `SIMULATED`: nothing is on air. SYNWAVE-SERVER on the same computer reads the file when `SYNWAVE_DAB_CHAIN_FILE` names it (off by default).
 
 For systemd, see `docs/examples/synwave-chain.service`; it replaces `synwave-muxd.service`. It has not been installed on a CM5.
+
+The unit runs with `DynamicUser`, whose state directory other users cannot enter. For another program to read the statistics, set `statistics_file = /run/synwave-chain/statistics.json` in the settings of the service; the unit creates that folder.
 
 ## FM signal engine (simulation)
 

@@ -51,6 +51,23 @@ def settings_lines(text: str):
         yield number, key.strip(), value.strip()
 
 
+def multiplex_ensemble(text: str) -> dict:
+    """{"eid", "label", "short_label"} of the [ensemble] section; None for what it does not set."""
+    found: dict = {"eid": None, "label": None, "short_label": None}
+    inside = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("["):
+            inside = line.strip("[]").split() == ["ensemble"]
+            continue
+        key, _, value = (part.strip() for part in line.partition("="))
+        if inside and key in ("id", "label", "short_label") and value:
+            found["eid" if key == "id" else key] = value
+    return found
+
+
 def multiplex_sub_channels(text: str) -> dict:
     """{id: {"bitrate": kbit/s or 0, "types": set of component types}}. synwave-muxd checks everything else."""
     found: dict = {}
@@ -160,6 +177,7 @@ class Config:
         except (OSError, UnicodeDecodeError) as error:
             raise ConfigError(f"cannot read {self.multiplex_file}: {error}") from error
         self.sub_channels = multiplex_sub_channels(text)
+        self.ensemble = multiplex_ensemble(text)
         for ident in sorted(set(self.sources) | set(self.pad_files) | set(self.slides_dirs)):
             if ident not in self.sub_channels:
                 raise ConfigError(f"sub-channel {ident} is not in the multiplex configuration")
@@ -354,7 +372,10 @@ class Chain:
                 "origin": "SIMULATED",
                 "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds"),
                 "state": state, "uptime_s": round(now - self.began, 1),
-                "sources": [{"subchannel": ident, "source": kind}
+                # As configured when the service started.
+                "ensemble": self.config.ensemble,
+                "sources": [{"subchannel": ident, "source": kind,
+                             "bitrate_kbps": self.config.sub_channels[ident]["bitrate"] or None}
                             for ident, (kind, _) in sorted(self.config.sources.items())],
                 "processes": [child.report(now) for child in self.children], "mux": mux, "encoders": encoders}
 

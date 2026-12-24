@@ -38,6 +38,7 @@ for frame in range(1, 100000):
 
 MULTIPLEX = """[ensemble]
 id = 4FFF
+label = Test Mux
 [subchannel 1]
 bitrate_kbps = 64
 [subchannel 5]
@@ -117,6 +118,8 @@ class ChainTest(unittest.TestCase):
         self.assertEqual((report["origin"], report["state"]), ("SIMULATED", "running"))
         self.assertEqual([item["name"] for item in report["processes"]], ["mux", "encoder-1"])
         self.assertEqual(report["encoders"][0]["subchannel"], 1)
+        self.assertEqual(report["ensemble"], {"eid": "4FFF", "label": "Test Mux", "short_label": None})
+        self.assertEqual(report["sources"], [{"subchannel": 1, "source": "silence", "bitrate_kbps": 64}])
 
         (self.folder / "end").write_text("")
         self.wait_for(lambda: encoder.restarts >= 2, "the ended encoder was not started again")
