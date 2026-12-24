@@ -67,3 +67,15 @@ if(WIN32)
   target_link_libraries(synwave-muxd PRIVATE ws2_32)
   target_link_libraries(test_service PRIVATE ws2_32)
 endif()
+
+# The EDI forwarder (tools/synwave_ediforward.cpp) and its tests.
+add_executable(synwave-ediforward tools/synwave_ediforward.cpp)
+target_include_directories(synwave-ediforward PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+synwave_test(test_edi_forward)
+target_compile_definitions(test_edi_forward PRIVATE SYNWAVE_MUX_EXAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/docs/examples")
+add_test(NAME ediforward_example
+         COMMAND synwave-ediforward --config "${CMAKE_CURRENT_SOURCE_DIR}/docs/examples/ediforward.conf" --check)
+if(WIN32)
+  target_link_libraries(synwave-ediforward PRIVATE ws2_32)
+  target_link_libraries(test_edi_forward PRIVATE ws2_32)
+endif()

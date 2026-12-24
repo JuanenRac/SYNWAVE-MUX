@@ -7,6 +7,7 @@ All notable changes to this project are documented here.
 ### Added
 
 - Protection profiles of the whole audio range: unequal error protection (`protection = uep`, short form of FIG 0/1, tables 8 and 15 of EN 300 401) and equal error protection of set B (`protection = eep-b`), in the FIC, the ETI and EDI type and protection level, the multiplex text and the channel coding model. Host tests only.
+- EDI forwarder `synwave-ediforward` (`include/synwave/edi_forward.hpp`, example in `docs/examples/ediforward.conf`): takes one stream from UDP (AF or PFT, one or two paths) or TCP (connecting or listening) and sends the AF packets on byte for byte over UDP, with or without PFT and its FEC, and over TCP (serving or pushing). Damaged packets are not forwarded and settings that loop back to the input are refused. Every output is off by default. Tried over the loopback address only.
 - Live ETI(NI) over TCP in `synwave-muxd` (`eti_tcp_listen`, off by default): every frame with its time stamp to up to 8 connected programs. Tried over the loopback address only.
 
 ### Fixed

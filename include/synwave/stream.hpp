@@ -17,6 +17,7 @@
 
 #ifndef _WIN32
 #include <fcntl.h>
+#include <poll.h>
 #endif
 
 namespace synwave::mux::net {
@@ -95,6 +96,164 @@ inline long transmit(udp::Handle handle, const std::uint8_t* data, std::size_t s
 }
 
 }  // namespace detail
+
+// Connects to a server, to push a stream to it or to take the one it serves. Nothing ever waits: the connection is made in
+// the background and, when it fails or ends, tried again after `retry_ms`. What is sent while there is no connection is
+// discarded (it is a live stream), and a server that does not read in time is disconnected.
+class TcpClient {
+public:
+    static constexpr std::size_t kMaxPending = 1U << 20;
+    static constexpr std::int64_t kRetryMs = 1000;
+
+    TcpClient() = default;
+    TcpClient(const TcpClient&) = delete;
+    TcpClient& operator=(const TcpClient&) = delete;
+    ~TcpClient() { close(); }
+
+    // False when the address is not an IPv4 address with a port. The connection itself is made by maintain().
+    bool open(const std::string& address, std::uint32_t port) {
+        close();
+        enabled_ = port != 0 && udp::detail::endpoint(address, port, target_);
+        return enabled_;
+    }
+
+    // Starts, completes or starts again the connection.
+    void maintain(std::int64_t now_ms) {
+        if (!enabled_ || connected_) {
+            return;
+        }
+        if (handle_ == udp::kNone) {
+            if (tried_ && now_ms - last_try_ms_ < kRetryMs) {
+                return;
+            }
+            tried_ = true;
+            last_try_ms_ = now_ms;
+            start();
+            return;
+        }
+#ifdef _WIN32
+        WSAPOLLFD wait{handle_, POLLWRNORM, 0};
+        const int ready = WSAPoll(&wait, 1, 0);
+#else
+        pollfd wait{handle_, POLLOUT, 0};
+        const int ready = ::poll(&wait, 1, 0);
+#endif
+        if (ready <= 0) {
+            if (now_ms - last_try_ms_ >= 5 * kRetryMs) {
+                drop();
+            }
+            return;
+        }
+        int error = 0;
+        socklen_t length = sizeof(error);
+        if (getsockopt(handle_, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &length) != 0 || error != 0) {
+            drop();
+            return;
+        }
+        connected_ = true;
+        ++connections_;
+    }
+
+    void send(const Bytes& data) {
+        if (!connected_) {
+            return;
+        }
+        if (pending_.size() + data.size() > kMaxPending) {
+            drop();
+            return;
+        }
+        pending_.insert(pending_.end(), data.begin(), data.end());
+        flush();
+    }
+
+    // Writes what is still waiting.
+    void flush() {
+        if (!connected_ || pending_.empty()) {
+            return;
+        }
+        const long sent = detail::transmit(handle_, pending_.data(), pending_.size());
+        if (sent >= 0) {
+            pending_.erase(pending_.begin(), pending_.begin() + sent);
+        } else if (!detail::would_block()) {
+            drop();
+        }
+    }
+
+    // Appends the bytes that have arrived, at most `limit` in one call.
+    void receive(Bytes& out, std::size_t limit = 65536) {
+        std::uint8_t buffer[4096];
+        std::size_t taken = 0;
+        while (connected_ && taken < limit) {
+            const long got = detail::receive(handle_, buffer, sizeof(buffer));
+            if (got > 0) {
+                out.insert(out.end(), buffer, buffer + got);
+                taken += static_cast<std::size_t>(got);
+            } else {
+                if (got == 0 || !detail::would_block()) {
+                    drop();
+                }
+                break;
+            }
+        }
+    }
+
+    bool connected() const { return connected_; }
+    std::size_t connections() const { return connections_; }
+
+    void close() {
+        drop();
+        enabled_ = false;
+        tried_ = false;
+    }
+
+private:
+    void start() {
+        const udp::Handle first = udp::detail::open_socket();  // also starts the sockets of Windows
+        if (first == udp::kNone) {
+            return;
+        }
+        udp::detail::close_socket(first);
+        handle_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (handle_ == udp::kNone) {
+            return;
+        }
+        if (!detail::non_blocking(handle_)) {
+            drop();
+            return;
+        }
+        if (connect(handle_, reinterpret_cast<const sockaddr*>(&target_), sizeof(target_)) == 0) {
+            connected_ = true;
+            ++connections_;
+            return;
+        }
+#ifdef _WIN32
+        const bool waiting = WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+        const bool waiting = errno == EINPROGRESS;
+#endif
+        if (!waiting) {
+            drop();
+        }
+    }
+
+    void drop() {
+        if (handle_ != udp::kNone) {
+            udp::detail::close_socket(handle_);
+            handle_ = udp::kNone;
+        }
+        connected_ = false;
+        pending_.clear();
+    }
+
+    udp::Handle handle_ = udp::kNone;
+    sockaddr_in target_{};
+    Bytes pending_;
+    std::int64_t last_try_ms_ = 0;
+    std::size_t connections_ = 0;
+    bool enabled_ = false;
+    bool connected_ = false;
+    bool tried_ = false;
+};
 
 // Listens for one source. A new connection replaces the old one, so a source that restarts is taken at once even when the
 // old connection never closed.
