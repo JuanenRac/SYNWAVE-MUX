@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+- CI: a push starts the workflow only on `main`, so a pull request is checked once.
+
 ### Added
 
 - Chain service: sources `aac:INPUT` (DAB+) and `mp2:INPUT` (DAB) code real audio with the encoders of SYNWAVE-ENCODER from an audio file, an HTTP or HTTPS stream, a sound card, AES67 or RTP, with every channel mode that each codec has, `sbr.N` and `silence_after_s.N`. None is on unless written.
