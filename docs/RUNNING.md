@@ -15,7 +15,30 @@ build/synwave-muxd --config docs/examples/muxd.conf
 
 ## Inputs
 
-For each sub-channel, `input.N` is `silence` (zeros), `file:PATH` (the raw sub-channel bytes, looped; for DAB+ a file of whole super frames), `tcp:ADDRESS:PORT` (the service listens, the encoder connects and sends AF packets) or `udp:ADDRESS:PORT` (AF packets or PFT fragments). From a network source the service takes the sub-channel item whose identifier is N, or else the first one; from an audio encoder (EDI with the STI-D profile, `DSTI`) it takes the first stream. Either way the item must hold exactly one logical frame of the sub-channel (bit rate times 3 bytes). A source is buffered for `prebuffer_frames` before it is used; without data the sub-channel sends zeros and the state shows `stale` or `buffering`.
+For each sub-channel, `input.N` is `silence` (zeros), `file:PATH` (the raw sub-channel bytes, looped; for DAB+ a file of whole super frames), `zmq:ADDRESS:PORT` (see below), `tcp:ADDRESS:PORT` (the service listens, the encoder connects and sends AF packets) or `udp:ADDRESS:PORT` (AF packets or PFT fragments). From a network source the service takes the sub-channel item whose identifier is N, or else the first one; from an audio encoder (EDI with the STI-D profile, `DSTI`) it takes the first stream. Either way the item must hold exactly one logical frame of the sub-channel (bit rate times 3 bytes). A source is buffered for `prebuffer_frames` before it is used; without data the sub-channel sends zeros and the state shows `stale` or `buffering`.
+
+### ZeroMQ encoders
+
+With `zmq_enabled = on` (off by default), `input.N = zmq:ADDRESS:PORT` listens for one encoder that publishes over ZeroMQ, as ODR-AudioEnc does with `-o tcp://ADDRESS:PORT` (DAB+, or DAB with `--dab`), at the bit rate of the sub-channel. The service speaks the wire protocol itself (ZMTP 3.0, NULL mechanism), without the ZeroMQ library. Each message has a header with version 1, the size and two audio levels, which the state file shows as `level_left` and `level_right` (0 to 32767), and then whole logical frames; a message of another size counts as `rejected`. There is no authentication or encryption (CurveZMQ is not supported): listen on the loopback address or on a network you trust. While the switch is off such an input opens nothing, sends zeros and shows `disabled`. The DAB chain service asks for `mux.zmq_enabled = on` with a `zmq:` source.
+
+`tests/e2e_encoders.py` runs the real ODR-AudioEnc of Debian over ZeroMQ (DAB+ and DAB) and over EDI; it is run by hand on a computer with that encoder (for example in a Debian trixie container after `tools/install_stations.sh --no-service`), not by a workflow. Other encoders have not been tried.
+
+## More destinations
+
+`destination.1` to `destination.16` send the same AF packets (same sequence numbers) to more places, each on its own. A destination is off until `destination.N.enabled = on`, so it can be kept in the file and switched off:
+
+| Line | What it does |
+|---|---|
+| `udp:ADDRESS:PORT` | one AF packet in each datagram; a multicast address can be used (it then stays in the local network) |
+| `udp:ADDRESS:PORT pft` | PFT fragments |
+| `udp:ADDRESS:PORT pft fec=2` | PFT with Reed-Solomon, so that 2 fragments of a packet may be lost (0 to 5; 0 corrects damaged bytes only) |
+| `tcp:ADDRESS:PORT` | connects to a server and sends AF packets; after a cut it connects again within a second |
+
+The state file lists them under `destinations`: `enabled`, `packets` and, for UDP, `errors` (datagrams the system did not take) or, for TCP, `connected`, `connections` and `discarded` (packets made while there was no connection; what is lost is not sent again). A TCP destination without a connection counts as an alarm. Over UDP nothing tells whether anything arrives.
+
+## Changes while running
+
+With `watch_multiplex = on` (off by default) the service reads `multiplex_file` about once a second. A changed file is taken at once, without stopping, when the ensemble identifier, the sub-channels and the services and their components are the same: labels, programme type, language, announcements, service linking, frequencies and the other service information may change. Anything else is refused and needs a restart, because this multiplexer does not announce a reconfiguration in FIG 0/0 ahead of time. The state file has `multiplex_updates` and, after a refusal or an error in the file, `multiplex_refused` with the reason. Replace the file in one step (write another and rename it). Run `--check` first to see whether a configuration is usable.
 
 ## Two network paths
 
@@ -35,7 +58,8 @@ The framing follows the public specifications ETSI TS 102 821 (DCP: AF and PFT l
 | PFT fragments with header CRC and optional source and destination addresses | implemented |
 | Reed-Solomon RS(255,207) protection and interleaving | implemented; settings for up to 5 lost fragments of a packet |
 | Two-path merging | a method of this project, not part of those specifications |
-| TCF files of the TAG items (without AF), multicast, IPv6, retransmission requests | not implemented |
+| Several destinations (`destination.N`), each with its own PFT and FEC; multicast destinations | implemented |
+| TCF files of the TAG items (without AF), joining a multicast group on input, IPv6, retransmission requests | not implemented |
 | Security or authentication of the stream | not implemented; use it on a network you trust |
 
 ## Forwarding an EDI stream
@@ -118,7 +142,7 @@ python3 tools/synwave_chain.py --config docs/examples/chain.conf --check
 python3 tools/synwave_chain.py --config docs/examples/chain.conf
 ```
 
-The programs have to be in the `PATH` or be named with `encoder_program` and `mux_program`. Each sub-channel takes `silence` (DAB+ super frames of silent audio with the dynamic label), `external:FILE` (DAB+ from an encoder of your own, run by `synwave-encoderd`), `tcp:ADDRESS:PORT` or `udp:ADDRESS:PORT` (EDI from an encoder of your own that runs by itself), `file:PATH` (bytes already coded, DAB+ or Layer II) or `none`. There is no audio codec here, so a tone cannot be a source. ETI and EDI go to the files and local network ports written with `mux.` keys.
+The programs have to be in the `PATH` or be named with `encoder_program` and `mux_program`. Each sub-channel takes `silence` (DAB+ super frames of silent audio with the dynamic label), `external:FILE` (DAB+ from an encoder of your own, run by `synwave-encoderd`), `tcp:ADDRESS:PORT` or `udp:ADDRESS:PORT` (EDI from an encoder of your own that runs by itself), `zmq:ADDRESS:PORT` (the same over ZeroMQ), `file:PATH` (bytes already coded, DAB+ or Layer II) or `none`. There is no audio codec here, so a tone cannot be a source. ETI and EDI go to the files and local network ports written with `mux.` keys.
 
 ### An external DAB+ encoder
 
@@ -127,7 +151,7 @@ SYNWAVE contains no audio codec and ships none. A DAB+ encoder is a separate pro
 - **EDI**, the way of ODR-AudioEnc and other encoders that feed a multiplexer. Write `source.1 = tcp:127.0.0.1:9201` and point the EDI output of the encoder at that address, at the bit rate of the sub-channel. The service does not start or stop that program. The statistics show the source as `external`, and the state of the input is under `mux`.
 - **Standard output**: `source.1 = external:external.conf`, where the program writes DAB+ super frames and `synwave-encoderd` runs it (see `docs/CODEC_STAGES.md` of SYNWAVE-ENCODER).
 
-The licence and the patents of that program are yours to check. ODR-AudioEnc, for example, mixes licences (Apache 2.0, LGPL, GPL and, for its HE-AAC part, the licence of the Fraunhofer FDK AAC library, which grants no patent licence); HE-AAC is covered by patents. SYNWAVE does not include, link or distribute it. Both ways are tested only with a stand-in that codes no audio (`tests/external_encoder_stand_in.py`); no real encoder has been tried.
+The licence and the patents of that program are yours to check. ODR-AudioEnc, for example, mixes licences (Apache 2.0, LGPL, GPL and, for its HE-AAC part, the licence of the Fraunhofer FDK AAC library, which grants no patent licence); HE-AAC is covered by patents. SYNWAVE does not include, link or distribute it. Over ZeroMQ write `source.1 = zmq:127.0.0.1:9201` instead. The chain service is tested with a stand-in that codes no audio (`tests/external_encoder_stand_in.py`); `synwave-muxd` itself is tested with ODR-AudioEnc over EDI and ZeroMQ (`tests/e2e_encoders.py`).
 
 A program that ends, or whose frame count stands still, is started again, waiting longer each time in a row. The statistics file is JSON replaced in one step: `state` (`starting`, `running`, `degraded`, `stopped`), for each program its `pid`, `restarts`, `stalls` and `last_exit`, and the state of the multiplexer and of each encoder (`null` when a program has not written one). It also carries the ensemble identifier and labels and the source and bit rate of each sub-channel, as configured when the service started. `origin` is `SIMULATED`: nothing is on air. SYNWAVE-SERVER on the same computer reads the file when `SYNWAVE_DAB_CHAIN_FILE` names it (off by default).
 

@@ -301,6 +301,16 @@ public:
         }
     }
 
+    // A few bytes back to the source (the handshake of a protocol). The connection is dropped when they do not go out.
+    void reply(const Bytes& data) {
+        if (client_ != udp::kNone && !data.empty() &&
+            detail::transmit(client_, data.data(), data.size()) != static_cast<long>(data.size())) {
+            drop();
+        }
+    }
+
+    void disconnect() { drop(); }
+
     bool connected() const { return client_ != udp::kNone; }
     std::size_t connections() const { return connections_; }
     std::uint32_t port() const { return port_; }

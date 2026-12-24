@@ -117,6 +117,10 @@ class ChainTest(Bench):
         self.running = chain.Chain(config)
         self.assertEqual(self.running.statistics()["sources"],
                          [{"subchannel": 1, "source": "external", "bitrate_kbps": 64}])
+        self.assertIn("input.1 = zmq:127.0.0.1:9300",
+                      self.config("source.1 = zmq:127.0.0.1:9300", "mux.zmq_enabled = on").mux_text(self.folder))
+        with self.assertRaisesRegex(chain.ConfigError, "ZeroMQ is off"):
+            self.config("source.1 = zmq:127.0.0.1:9300")
         self.assertIn("input.1 = udp:127.0.0.1:9300",
                       self.config("source.1 = udp:127.0.0.1:9300").mux_text(self.folder))
         with self.assertRaisesRegex(chain.ConfigError, "a source is"):

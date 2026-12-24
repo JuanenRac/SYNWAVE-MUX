@@ -95,11 +95,13 @@ int main(int argc, char** argv) {
             config.edi_listen.reset();
             config.eti_listen.reset();
             config.output.udp_enabled = false;
+            config.destinations.clear();
             config.eti_file.clear();
             config.edi_file.clear();
             config.iq_file.clear();
             for (auto& entry : config.inputs) {
-                if (entry.second.kind == service::InputKind::Tcp || entry.second.kind == service::InputKind::Udp) {
+                if (entry.second.kind == service::InputKind::Tcp || entry.second.kind == service::InputKind::Udp ||
+                    entry.second.kind == service::InputKind::Zmq) {
                     entry.second.kind = service::InputKind::Silence;
                 }
             }
