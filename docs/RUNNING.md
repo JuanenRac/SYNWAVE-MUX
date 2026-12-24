@@ -155,6 +155,7 @@ The input is RIFF/WAVE, one or two channels, PCM of 16, 24 or 32 bits or float o
 | Audio | Gain, pre-emphasis (50, 75 or off) and a ceiling |
 | Second filter | 15 kHz low-pass and change to 192 kHz |
 | Composite | `MpxEncoder`: mono sum, difference on 38 kHz, pilot, RDS when turned on |
+| Multiplex power | Measured as ITU-R BS.412 (60 s, 0 dBr = a 19 kHz sine) and printed; with `mpx_power_control = true` (off by default) the audio is turned down to stay at or below 0 dBr, never the pilot or RDS |
 | Blocks | 960 samples of 32 bits; 2^31 stands for 150 kHz of deviation |
 
 ### Inputs, choice of the source and emergency file
@@ -172,8 +173,33 @@ With `--scenario` the audio does not come from a WAV file: two **simulated** inp
 
 The order of the sources and the operator orders are given by calls and by the scenario; there is no control socket yet and SYNWAVE-BROADCAST is not connected. No AES3, analogue or MPX module exists: the input module is a simulation.
 
-The multiband processor of SYNWAVE-ENCODER is not connected, and there is no measurement or control of the MPX power.
+The multiband processor of SYNWAVE-ENCODER is not connected. The power meter and its gain control are a copy of those of SYNWAVE-MEDIA; they have been checked on synthetic signals only, not against a measuring receiver.
 
 **Shared area** (`fm_area.hpp`): a header of 128 bytes and 4 slots of 4096 bytes, each with a queue item of 32 bytes. The engine writes the data and then moves the producer counter; the reader moves the consumer counter and reports the time, the state and the counts of late and empty events. On Linux the area is a memfd. Handing its descriptor to another process is not implemented: engine and simulated FPGA run in one program.
 
 **Block file** (little-endian): 32 bytes of header (`SWFB`, version 1, flags with bit 0 = simulated, sample rate, samples per block, deviation of full scale in hertz, zeros), then each block as its queue item followed by the samples. It holds about 0.8 MB for each second; `max_output_mb` limits it.
+
+## DAB signal engine (simulation)
+
+`synwave-signal-dab` takes one ensemble as EDI from the network and hands one logical frame every 24 ms through a shared memory area to a **simulated** FPGA. Nothing is transmitted and no device is driven.
+
+```sh
+build/synwave-signal-dab --config docs/examples/signal_dab.conf --check
+build/synwave-signal-dab --config docs/examples/signal_dab.conf
+```
+
+The input is UDP (AF packets or PFT fragments, with an optional second path) or a TCP server such as `edi_tcp_listen` of `synwave-muxd`. The first good frame says which ensemble this is; another one, and damaged packets, are refused. These rules are a method of this project:
+
+| Case | What the engine does |
+|---|---|
+| Order | Frames are placed by their count; `buffer_frames` (20) are held before the first one leaves, which starts a group of four |
+| Missing frame | A substitute: the same sub-channels, the FIC last seen for that place in the group of four, every data byte 0x55, marked as substitute |
+| Counter | The engine writes its own CIF count (FIG 0/0 and the CRC of its FIB); it does not jump when the source changes |
+| Drift of the source | With 10 frames more or less than wanted, five are left out or repeated |
+| Input lost | After `file_after_ms` the emergency ETI file, if one of the same ensemble is set; back after `return_after_ms` of good input. Without a file the frames end after `off_after_ms` |
+
+**Single frequency network:** with `sfn_enabled = on` each frame is held until its time stamp plus `sfn_delay_ms` and leaves `sfn_lead_ms` before that instant; nothing is rewritten, a missing instant gets a substitute, and without `time_reference = simulated` nothing is delivered. There is no real 1 PPS or time reference: the clock of the computer stands for it.
+
+The delivered frames can be sent on as EDI (`udp_*`, `pft_*`, off by default) and written to a file (`output_file`: 32 bytes of header `SWDB`, then each queue item with its logical frame). The logical frame is a header of 32 bytes, a table of 8 bytes for each sub-channel, 96 bytes of FIC, the data and a CRC-32C (`include/synwave/dab_area.hpp`). The area has 4 slots of 8192 bytes.
+
+`tests/test_signal_dab.cpp` runs the engine on a virtual clock with losses; `tests/e2e_signal_dab.py` runs `synwave-muxd`, a relay that drops datagrams and the engine over the loopback address, once alone and once as two sites of a network with different losses. Not done: ETI over the network as input, selection among several sources, FIG 0/10 rewriting, a control socket, and any check with a receiver.

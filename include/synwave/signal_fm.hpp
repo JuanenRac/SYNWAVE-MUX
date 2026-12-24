@@ -19,10 +19,12 @@
 #include "synwave/drift_loop.hpp"
 #include "synwave/fm_area.hpp"
 #include "synwave/mpx.hpp"
+#include "synwave/mpx_power.hpp"
 
 // FM signal engine: stereo audio at the rate of its source in, blocks of 5 ms of composite (MPX) out through the shared
 // area. Stages: asynchronous resampling to 48 kHz, gain, pre-emphasis and a ceiling, a 15 kHz low-pass with the change to
-// 192 kHz, the composite with pilot and RDS, and scaling to 32 bits. The multiband processor of SYNWAVE-ENCODER is not
+// 192 kHz, the composite with pilot and RDS, and scaling to 32 bits. The power of the composite is measured (ITU-R BS.412)
+// and, only when turned on, the gain of the audio keeps it at or below 0 dBr; the pilot and RDS are never scaled. The multiband processor of SYNWAVE-ENCODER is not
 // part of it. It does not arm anything, knows no RF power or frequency and talks to no hardware.
 
 namespace synwave::mux {
@@ -31,6 +33,7 @@ struct SignalFmConfig {
     double preemphasis_us = 50.0;  // 0 (off), 50 or 75
     double input_gain_db = 0.0;
     double buffer_ms = 20.0;       // level the input buffer is held at
+    bool mpx_power_control = false;  // keeps the multiplex power at or below 0 dBr with the gain of the audio
 };
 
 constexpr double kMinBufferMs = 10.0;
@@ -77,7 +80,9 @@ public:
           source_rate_(source_rate_hz),
           to_audio_(2, source_rate_hz, kAudioRate, capacity(source_rate_hz)),
           to_mpx_(2, kAudioRate, kMpxRate, 4 * kAudioBlock, 17000.0),
-          loop_(config.buffer_ms) {
+          loop_(config.buffer_ms),
+          power_(kMpxRate, mpx.max_deviation_hz / 1000.0) {
+        power_control_.enable(config_.mpx_power_control);
         gain_ = std::pow(10.0, config_.input_gain_db / 20.0);
         if (config_.preemphasis_us != 0.0) {
             emphasis_ = std::exp(-1.0 / (kAudioRate * config_.preemphasis_us * 1e-6));
@@ -159,6 +164,8 @@ public:
     std::uint64_t ceiling_hits() const { return ceiling_hits_; }
     std::uint64_t restarts() const { return restart_count_; }
     double peak_deviation_hz() const { return peak_deviation_hz_; }
+    double mpx_power_dbr() const { return power_.power_dbr(); }          // over the last 60 s; -120 before 100 ms
+    double mpx_gain_db() const { return power_control_.gain_db(); }      // of the audio; 0 while the control is off
 
     // New RDS content without moving the pilot phase.
     std::string update_rds(const MpxConfig& content) { return mpx_.update_rds(content); }
@@ -246,7 +253,11 @@ private:
         std::array<std::int32_t, kFmBlockSamples> block{};
         const double scale = mpx_.config().max_deviation_hz / kFullScaleDeviationHz * 2147483648.0;
         for (std::size_t n = 0; n < kFmBlockSamples; ++n) {
-            const double sample = mpx_.process(wide[2 * n], wide[2 * n + 1]);
+            const float gain = power_control_.gain();  // 1 while the control is off; of the audio only
+            const double sample = mpx_.process(wide[2 * n] * gain, wide[2 * n + 1] * gain);
+            if (power_.push(static_cast<float>(sample))) {
+                power_control_.update(power_.power_dbr(), power_.recent_dbr());
+            }
             peak_deviation_hz_ = std::max(peak_deviation_hz_, std::fabs(mpx_.deviation_hz(sample)));
             block[n] = static_cast<std::int32_t>(std::llround(std::clamp(sample * scale, -2147483648.0, 2147483647.0)));
         }
@@ -283,6 +294,8 @@ private:
     AsyncResampler to_audio_;
     AsyncResampler to_mpx_;
     DriftLoop loop_;
+    media::MpxPowerMeter power_;
+    media::MpxPowerControl power_control_;
     EngineState state_ = EngineState::Idle;
     std::deque<std::uint64_t> restarts_;
     std::array<double, 2> previous_{};

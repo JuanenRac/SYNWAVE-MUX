@@ -70,6 +70,8 @@ inline std::string parse_settings(std::string_view text, Settings& settings) {
             ok = detail::to_double(value, s.engine.input_gain_db);
         } else if (key == "buffer_ms") {
             ok = detail::to_double(value, s.engine.buffer_ms);
+        } else if (key == "mpx_power_control") {
+            ok = detail::to_bool(value, s.engine.mpx_power_control);
         } else if (key == "mpx_config") {
             s.mpx_config = std::string(value);
         } else if (key == "loop") {
@@ -186,6 +188,8 @@ struct Report {
     std::uint32_t errors = 0;
     double peak_deviation_hz = 0.0;
     double trim_ppm = 0.0;
+    double mpx_power_dbr = -120.0;
+    double mpx_gain_db = 0.0;
     bool drift_alarm = false;
     bool complete = false;  // the chain ended with its END block
 };
@@ -255,6 +259,8 @@ inline Report run(const Settings& settings, const MpxConfig& mpx, const Audio& a
     report.errors = fpga.errors();
     report.peak_deviation_hz = engine.peak_deviation_hz();
     report.trim_ppm = engine.trim_ppm();
+    report.mpx_power_dbr = engine.mpx_power_dbr();
+    report.mpx_gain_db = engine.mpx_gain_db();
     report.drift_alarm = engine.drift_alarm();
     report.complete = stopping && engine.state() == EngineState::Idle && fpga.state() == ChannelState::Off;
     return report;
@@ -391,11 +397,11 @@ inline int main_program(const std::vector<std::string>& arguments) {
     });
     out.flush();
     std::printf("simulated=1 blocks=%llu underruns=%llu late=%u empty=%u errors=%u restarts=%llu ceiling_hits=%llu "
-                "peak_deviation_hz=%.0f trim_ppm=%.1f drift_alarm=%d\n",
+                "peak_deviation_hz=%.0f trim_ppm=%.1f drift_alarm=%d mpx_power_dbr=%.1f mpx_gain_db=%.1f\n",
                 static_cast<unsigned long long>(report.blocks), static_cast<unsigned long long>(report.underruns), report.late,
                 report.empty, report.errors, static_cast<unsigned long long>(report.restarts),
                 static_cast<unsigned long long>(report.ceiling_hits), report.peak_deviation_hz, report.trim_ppm,
-                report.drift_alarm ? 1 : 0);
+                report.drift_alarm ? 1 : 0, report.mpx_power_dbr, report.mpx_gain_db);
     if (!out || !report.complete || report.errors != 0) {
         std::fprintf(stderr, "synwave-signal-fm: the run did not finish cleanly\n");
         return 1;

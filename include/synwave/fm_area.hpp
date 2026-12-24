@@ -70,18 +70,22 @@ struct LinkStatus {
     std::uint32_t cnt_empty = 0;
 };
 
-// A view over kFmAreaBytes of memory aligned to 8 bytes. It owns nothing.
-class FmArea {
+// A view over an area of 128 bytes of header and 4 slots of kSlotBytes each, aligned to 8 bytes. It owns nothing. The FM
+// engine uses slots of 4096 bytes and the DAB engine slots of 8192 bytes (dab_area.hpp).
+template <std::size_t kSlotBytes>
+class SlotArea {
 public:
-    explicit FmArea(std::byte* memory) : memory_(memory) {}
+    static constexpr std::size_t kBytes = kFmAreaHeaderBytes + kFmSlots * kSlotBytes;
+
+    explicit SlotArea(std::byte* memory) : memory_(memory) {}
 
     // Writer side: the fixed fields of a new area. A new engine_id makes the reader empty the channel.
     void format(std::uint16_t channel, std::uint64_t engine_id, std::uint32_t generation) {
-        std::memset(memory_, 0, kFmAreaBytes);
+        std::memset(memory_, 0, kBytes);
         store<std::uint16_t>(4, kAreaVersion);
         store<std::uint16_t>(6, channel);
         store<std::uint32_t>(8, static_cast<std::uint32_t>(kFmSlots));
-        store<std::uint32_t>(12, static_cast<std::uint32_t>(kFmSlotBytes));
+        store<std::uint32_t>(12, static_cast<std::uint32_t>(kSlotBytes));
         store<std::uint64_t>(16, engine_id);
         store<std::uint32_t>(24, generation);
         store<std::uint32_t>(0, kAreaMagic);
@@ -89,7 +93,7 @@ public:
 
     bool valid() const {
         return load<std::uint32_t>(0) == kAreaMagic && load<std::uint16_t>(4) == kAreaVersion &&
-               load<std::uint32_t>(8) == kFmSlots && load<std::uint32_t>(12) == kFmSlotBytes;
+               load<std::uint32_t>(8) == kFmSlots && load<std::uint32_t>(12) == kSlotBytes;
     }
     std::uint16_t channel() const { return load<std::uint16_t>(6); }
     std::uint64_t engine_id() const { return load<std::uint64_t>(16); }
@@ -102,29 +106,31 @@ public:
     bool full() const { return producer() - consumer() >= kFmSlots; }
     bool empty() const { return producer() == consumer(); }
 
-    // Writes data, then the item, then moves the producer counter. False when there is no free slot.
-    bool put(QueueItem item, const std::int32_t* samples) {
-        if (full()) {
+    // Writes data, then the item, then moves the producer counter. False when there is no free slot or the data is longer
+    // than a slot can hold.
+    bool put_bytes(QueueItem item, const void* data, std::size_t size) {
+        if (full() || size > kSlotBytes - kSlotDataOffset) {
             return false;
         }
         const std::uint32_t count = load<std::uint32_t>(32);
         item.slot = count % kFmSlots;
         std::byte* slot = slot_memory(item.slot);
-        std::memcpy(slot + kSlotDataOffset, samples, kFmBlockBytes);
+        std::memcpy(slot + kSlotDataOffset, data, size);
         std::memcpy(slot, &item, sizeof(item));
         store<std::uint32_t>(32, count + 1, std::memory_order_release);
         return true;
     }
 
-    // Reader side: copies the oldest block out and frees its slot. False when there is none.
-    bool take(QueueItem& item, std::int32_t* samples) {
+    // Reader side: copies the oldest item and `bytes` bytes of its data out and frees the slot; the caller checks the
+    // length of the item. False when there is none.
+    bool take_bytes(QueueItem& item, void* data, std::size_t bytes) {
         if (empty()) {
             return false;
         }
         const std::uint32_t count = load<std::uint32_t>(64);
         const std::byte* slot = slot_memory(count % kFmSlots);
         std::memcpy(&item, slot, sizeof(item));
-        std::memcpy(samples, slot + kSlotDataOffset, kFmBlockBytes);
+        std::memcpy(data, slot + kSlotDataOffset, bytes < kSlotBytes - kSlotDataOffset ? bytes : kSlotBytes - kSlotDataOffset);
         store<std::uint32_t>(64, count + 1, std::memory_order_release);
         return true;
     }
@@ -180,31 +186,41 @@ private:
     void store(std::size_t offset, T value, std::memory_order order = std::memory_order_relaxed) {
         std::atomic_ref<T>(*reinterpret_cast<T*>(memory_ + offset)).store(value, order);
     }
-    static constexpr std::size_t kSlotDataOffset = sizeof(QueueItem);  // bytes: the samples follow the item
+    static constexpr std::size_t kSlotDataOffset = sizeof(QueueItem);  // bytes: the data follows the item
 
-    std::byte* slot_memory(std::size_t slot) const { return memory_ + kFmAreaHeaderBytes + slot * kFmSlotBytes; }
+    std::byte* slot_memory(std::size_t slot) const { return memory_ + kFmAreaHeaderBytes + slot * kSlotBytes; }
 
     std::byte* memory_;
+};
+
+// The area of the FM engine: each slot holds one block of 960 samples.
+class FmArea : public SlotArea<kFmSlotBytes> {
+public:
+    using SlotArea<kFmSlotBytes>::SlotArea;
+
+    bool put(const QueueItem& item, const std::int32_t* samples) { return put_bytes(item, samples, kFmBlockBytes); }
+
+    bool take(QueueItem& item, std::int32_t* samples) { return take_bytes(item, samples, kFmBlockBytes); }
 };
 
 // The memory of one area: a memfd on Linux, whose descriptor another process can map, and plain memory elsewhere.
 class SharedRegion {
 public:
-    SharedRegion() {
+    explicit SharedRegion(std::size_t bytes = kFmAreaBytes) : bytes_(bytes) {
 #if defined(__linux__)
         fd_ = memfd_create("synwave-fm-area", MFD_CLOEXEC);
-        if (fd_ >= 0 && ftruncate(fd_, static_cast<off_t>(kFmAreaBytes)) == 0) {
-            memory_ = map(fd_);
+        if (fd_ >= 0 && ftruncate(fd_, static_cast<off_t>(bytes_)) == 0) {
+            memory_ = map(fd_, bytes_);
         }
 #else
-        fallback_.assign(kFmAreaBytes / sizeof(std::uint64_t), 0);
+        fallback_.assign(bytes_ / sizeof(std::uint64_t), 0);
         memory_ = reinterpret_cast<std::byte*>(fallback_.data());
 #endif
     }
     ~SharedRegion() {
 #if defined(__linux__)
         if (memory_ != nullptr) {
-            munmap(memory_, kFmAreaBytes);
+            munmap(memory_, bytes_);
         }
         if (fd_ >= 0) {
             close(fd_);
@@ -219,13 +235,14 @@ public:
 
 #if defined(__linux__)
     // A second mapping of a descriptor, as the reading process would make it; nullptr on failure.
-    static std::byte* map(int fd) {
-        void* at = mmap(nullptr, kFmAreaBytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    static std::byte* map(int fd, std::size_t bytes = kFmAreaBytes) {
+        void* at = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         return at == MAP_FAILED ? nullptr : static_cast<std::byte*>(at);
     }
 #endif
 
 private:
+    std::size_t bytes_;
     std::byte* memory_ = nullptr;
     int fd_ = -1;
 #if !defined(__linux__)

@@ -220,6 +220,34 @@ int main() {
         CHECK(!fmrun::parse_wav(std::vector<std::uint8_t>(4, 0), audio).empty());
     }
 
+    // The multiplex power: measured always, and turned down only when asked, on the audio alone.
+    {
+        MpxConfig mpx;
+        mpx.rds_enabled = true;
+        mpx.rds_pi = 0x1234;
+        mpx.rds_ps = "SYNWAVE";
+        fmrun::Settings settings;
+        settings.loop = true;
+        settings.engine.preemphasis_us = 0.0;
+        const fmrun::Audio loud = tone(48000.0, 1.0, 1.0, 1.0, 1000.0);
+        const Output off = render(settings, mpx, loud, 30.0);
+        CHECK(!fmrun::Settings().engine.mpx_power_control);
+        CHECK(off.report.mpx_gain_db == 0.0 && off.report.mpx_power_dbr > 6.0);
+        CHECK(fmrun::parse_settings("mpx_power_control = true\n", settings).empty() && settings.engine.mpx_power_control);
+        settings.loop = true;
+        settings.engine.preemphasis_us = 0.0;
+        const Output on = render(settings, mpx, loud, 30.0);
+        CHECK(on.report.mpx_gain_db < -5.0 && on.report.mpx_power_dbr < off.report.mpx_power_dbr - 2.0);
+        const std::size_t late = 28 * 192000;
+        CHECK(level(on.composite, late, 1000.0) < 0.6 * level(off.composite, late, 1000.0));
+        CHECK(std::fabs(level(on.composite, late, 19000.0) - level(off.composite, late, 19000.0)) < 1e-3);
+        CHECK(std::fabs(level(on.composite, late, 19000.0) - mpx.pilot_level) < 2e-3);
+        // RDS: what is left around 57 kHz is the same with and without the control
+        for (const double hz : {55810.0, 57000.0 + 1190.0}) {
+            CHECK(std::fabs(level(on.composite, late, hz) - level(off.composite, late, hz)) < 1e-3);
+        }
+    }
+
     // The command line: a WAV file in, a block file out, marked as simulated.
     {
         const std::filesystem::path folder = std::filesystem::temp_directory_path() / "synwave_signal_fm_test";

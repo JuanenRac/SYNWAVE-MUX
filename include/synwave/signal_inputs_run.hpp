@@ -147,6 +147,8 @@ struct InputsReport {
     std::uint64_t underruns = 0;  // times a live input ran dry, both inputs together
     OnAir on_air = OnAir::Silence;
     EngineState engine = EngineState::Idle;
+    double mpx_power_dbr = -120.0;
+    double mpx_gain_db = 0.0;
     bool complete = false;  // the chain ended with its END block
 };
 
@@ -220,6 +222,8 @@ inline InputsReport run_inputs(const Settings& settings, const MpxConfig& mpx, c
     report.underruns = bank.input(OnAir::Primary).underruns() + bank.input(OnAir::Backup).underruns();
     report.on_air = bank.on_air();
     report.engine = engine.state();
+    report.mpx_power_dbr = engine.mpx_power_dbr();
+    report.mpx_gain_db = engine.mpx_gain_db();
     report.complete = fpga.state() == ChannelState::Off && (engine.state() == EngineState::Idle || engine.state() == EngineState::Held);
     return report;
 }
@@ -321,10 +325,10 @@ inline int scenario_program(const std::vector<std::string>& arguments) {
         std::printf("simulated=1 event at_s=%.2f from=%s to=%s reason=\"%s\" lasted_s=%.2f\n", e.at_s, name(e.from), name(e.to),
                     e.reason, e.lasted_s);
     }
-    std::printf("simulated=1 blocks=%llu late=%u empty=%u errors=%u underruns=%llu on_air=%s held=%d\n",
+    std::printf("simulated=1 blocks=%llu late=%u empty=%u errors=%u underruns=%llu on_air=%s held=%d mpx_power_dbr=%.1f mpx_gain_db=%.1f\n",
                 static_cast<unsigned long long>(report.blocks), report.late, report.empty, report.errors,
                 static_cast<unsigned long long>(report.underruns), name(report.on_air),
-                report.engine == EngineState::Held ? 1 : 0);
+                report.engine == EngineState::Held ? 1 : 0, report.mpx_power_dbr, report.mpx_gain_db);
     out.flush();
     if ((out.is_open() && !out) || !report.complete || report.errors != 0) {
         std::fprintf(stderr, "synwave-signal-fm: the run did not finish cleanly\n");
