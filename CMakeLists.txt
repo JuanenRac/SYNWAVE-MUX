@@ -79,3 +79,22 @@ if(WIN32)
   target_link_libraries(synwave-ediforward PRIVATE ws2_32)
   target_link_libraries(test_edi_forward PRIVATE ws2_32)
 endif()
+
+# The FM signal engine (tools/synwave_signal_fm.cpp), against a simulated FPGA, and its tests.
+find_package(Threads REQUIRED)
+add_executable(synwave-signal-fm tools/synwave_signal_fm.cpp)
+target_include_directories(synwave-signal-fm PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+# It must be faster than real time, so it is optimised even in a Debug build.
+if(NOT MSVC)
+  target_compile_options(synwave-signal-fm PRIVATE -O2)
+endif()
+synwave_test(test_async_resampler)
+synwave_test(test_fm_area)
+target_link_libraries(test_fm_area PRIVATE Threads::Threads)
+synwave_test(test_signal_fm)
+if(NOT MSVC)
+  target_compile_options(test_async_resampler PRIVATE -O2)
+  target_compile_options(test_signal_fm PRIVATE -O2)
+endif()
+add_test(NAME signal_fm_example
+         COMMAND synwave-signal-fm --config "${CMAKE_CURRENT_SOURCE_DIR}/docs/examples/signal_fm.conf" --check)
