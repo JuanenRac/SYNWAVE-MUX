@@ -190,7 +190,7 @@ public:
 
     void push(const std::uint8_t* data, std::size_t size) {
         Packet p;
-        const std::size_t frame_bytes = format_.channels * (format_.bits / 8);
+        const std::size_t frame_bytes = std::size_t{format_.channels} * (format_.bits / 8U);
         if (!parse(data, size, p) || p.payload_type != format_.payload_type || p.payload_bytes == 0 ||
             p.payload_bytes % frame_bytes != 0 || p.payload_bytes / frame_bytes > kMaxFramesPerPacket) {
             ++stats_.bad;
