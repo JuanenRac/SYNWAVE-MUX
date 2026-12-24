@@ -95,12 +95,15 @@ class Editing(unittest.TestCase):
 
     def test_dab_and_dab_plus_protection_and_capacity(self):
         mp2 = model.station(self.station(codec="dab", bitrate_kbps=128, protection=2), 1)
-        self.assertEqual((model.units(mp2), model.units(model.station(self.station(), 2))), (128, 72))
+        self.assertEqual((model.units(mp2), model.units(model.station(self.station(), 2))), (116, 72))
+        self.assertIn("protection = uep", model.multiplex_text(
+            {"id": "E5F0", "label": "Test", "short_label": "Test", "ecc": "E2", "lto_half_hours": 2}, [mp2]))
         text = model.multiplex_text(ENSEMBLE, [mp2])
         self.assertIn("component = 1 dab\n", text)
         self.assertIn("level = 2", text)
         for change, code in (({"codec": "dab", "bitrate_kbps": 72}, "bitrate_dab"), ({"codec": "mp3"}, "codec"),
-                             ({"codec": "dab", "sbr": True}, "sbr_dab"), ({"protection": 5}, "range")):
+                             ({"codec": "dab", "sbr": True}, "sbr_dab"), ({"codec": "dab", "bitrate_kbps": 112, "protection": 1}, "protection_dab"),
+                             ({"protection": 5}, "range")):
             with self.assertRaises(model.StationError) as raised:
                 model.station(self.station(**change), 1)
             self.assertEqual(raised.exception.code, code)

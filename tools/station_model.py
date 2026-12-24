@@ -21,7 +21,11 @@ CAPACITY_UNITS = 864
 CODECS = ("dab+", "dab")
 BITRATES = tuple(range(32, 193, 8))  # DAB+ (HE-AAC and AAC LC)
 MP2_BITRATES = (64, 96, 112, 128, 160, 192)  # DAB: MPEG-1 Layer II stereo at 48 kHz
-CU_PER_8K = {1: 12, 2: 8, 3: 6, 4: 4}  # equal error protection 1-A to 4-A
+CU_PER_8K = {1: 12, 2: 8, 3: 6, 4: 4}  # DAB+: equal error protection 1-A to 4-A
+# DAB (Layer II) takes unequal error protection: capacity units of each bit rate at levels 1 to 4 (EN 300 401,
+# table 8). The standard has no level 1 at 112 kbit/s.
+MP2_CU = {64: (70, 58, 48, 42), 80: (84, 70, 58, 52), 96: (104, 84, 70, 58), 112: (None, 104, 84, 70),
+          128: (140, 116, 96, 84), 160: (168, 140, 116, 104), 192: (208, 168, 140, 116)}
 SETUPS_MAX = 50
 DEFAULT_BITRATE = 96
 TEXT_MAX = 128  # bytes of the dynamic label
@@ -133,12 +137,15 @@ def station(data: dict, ident: int) -> dict:
         raise StationError("bitrate_kbps", "DAB (MPEG Layer II, stereo) takes 64, 96, 112, 128, 160 or 192", "bitrate_dab")
     if codec == "dab" and data.get("sbr") is True:
         raise StationError("sbr", "SBR is part of DAB+ only", "sbr_dab")
+    protection = _number(data, "protection", 1, 4, 3)
+    if codec == "dab" and MP2_CU[bitrate][protection - 1] is None:
+        raise StationError("protection", "DAB at this bit rate has no protection level 1", "protection_dab")
     return {"id": ident, "name": name, "label": label, "short_label": short, "url": url, "backup_url": _url(data, "backup_url"),
             "fallback_file": fallback, "text": _text(data, "text", TEXT_MAX), "genre": _number(data, "genre", 0, 31, 0),
             "language": _number(data, "language", 0, 127, 0x0A), "sid": sid, "bitrate_kbps": bitrate,
             "loudness": _flag(data, "loudness", True), "enabled": _flag(data, "enabled", True),
             "logo_from_stream": _flag(data, "logo_from_stream", True), "sbr": _flag(data, "sbr", False),
-            "codec": codec, "protection": _number(data, "protection", 1, 4, 3)}
+            "codec": codec, "protection": protection}
 
 
 def ensemble(data: dict) -> dict:
@@ -165,6 +172,8 @@ def ensemble(data: dict) -> dict:
 
 def units(item: dict) -> int:
     """Capacity units of one station with its error protection."""
+    if item.get("codec") == "dab":
+        return MP2_CU[item["bitrate_kbps"]][item.get("protection", 3) - 1]
     return item["bitrate_kbps"] // 8 * CU_PER_8K[item.get("protection", 3)]
 
 
@@ -370,6 +379,8 @@ def multiplex_text(naming: dict, stations: list) -> str:
              "date_time = on"]
     for item in active:
         lines += [f"[subchannel {item['id']}]", f"bitrate_kbps = {item['bitrate_kbps']}", f"level = {item.get('protection', 3)}"]
+        if item.get("codec") == "dab":
+            lines.append("protection = uep")
     for item in active:
         lines += [f"[service {item['sid']}]", f"label = {item['label']}", f"short_label = {item['short_label']}",
                   f"component = {item['id']} {item.get('codec', 'dab+')}", "slideshow = on", f"programme_type = {item['genre']}"]

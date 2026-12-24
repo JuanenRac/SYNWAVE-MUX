@@ -63,8 +63,8 @@ On the loopback address, every request with `Authorization: Bearer <token of tok
 A station has `name`, `label` (16 characters without accents), `short_label`, `url`, `backup_url`, `fallback_file` (a
 file name in `data_dir/media`), `text`, `genre` (programme type 0 to 31), `language` (code of ETSI TS 101 756, 10 is
 Spanish), `sid` (four hexadecimal digits), `codec` (`dab+`, or `dab` for MPEG-1 Layer II), `bitrate_kbps` (96),
-`protection` (1 to 4 for EEP 1-A to 4-A, 3 as shipped), `loudness`, `enabled`, `logo_from_stream` and `sbr` (false).
-Capacity units for each 8 kbit/s: 12, 8, 6 or 4 with 1-A to 4-A, of 864. With 3-A a station of 96 kbit/s takes 72, so
+`protection` (1 to 4, 1 the strongest, 3 as shipped), `loudness`, `enabled`, `logo_from_stream` and `sbr` (false).
+DAB (MPEG Layer II) stations take unequal error protection 1 to 4 (112 kbit/s has no level 1), with the capacity units of the standard's table. For DAB+, capacity units for each 8 kbit/s: 12, 8, 6 or 4 with 1-A to 4-A, of 864. With 3-A a station of 96 kbit/s takes 72, so
 twelve fit. DAB (Layer II, stereo) takes 64, 96, 112, 128, 160 or 192 kbit/s and has no SBR.
 
 A refused request answers 400 with `field`, `code`, `params` and `message`.

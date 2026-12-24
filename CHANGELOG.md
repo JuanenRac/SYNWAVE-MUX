@@ -7,7 +7,7 @@ All notable changes to this project are documented here.
 ### Multiplex editor of the streaming stations (`docs/STATIONS.md`)
 
 - The ensemble (label, short label, EId, ECC) is changed through the API and no longer only in the settings file.
-- A station can be DAB+ (HE-AAC and AAC LC) or DAB (MPEG-1 Layer II, ODR-AudioEnc `--dab`), with equal error protection 1-A to 4-A; capacity units follow the protection and each station reports its own. Every multiple of 8 from 32 to 192 kbit/s is taken for DAB+.
+- A station can be DAB+ (HE-AAC and AAC LC) or DAB (MPEG-1 Layer II, ODR-AudioEnc `--dab`), with equal error protection 1-A to 4-A for DAB+ and unequal error protection 1 to 4 for DAB, as the standard requires; capacity units follow the protection and each station reports its own. Every multiple of 8 from 32 to 192 kbit/s is taken for DAB+.
 - The order of the services of the multiplex can be changed.
 - Whole multiplexes are saved, loaded, duplicated and deleted by name, with their logos, or emptied to start a new one; the status says which saved one is in use and whether it has changed.
 - The output (multiplexer and encoders) is stopped and started; while stopped the streams are still decoded and measured.
