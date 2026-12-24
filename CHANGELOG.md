@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- ETI(NI): the time stamp (TIST) is written and read in its place after ETS 300 799, table C.2: one reserved byte `FF` and then the 24 bits of the stamp. It was written one byte early, so equipment following the standard would have read another instant.
+
+### Changed
+
 - README (eight languages): the quick facts give the number of automated tests. The list of repositories includes SYNWAVE-IOS.
 
 ## [0.0.3] - Multiplex service, EDI transport, time stamps and RDS additions

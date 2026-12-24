@@ -230,10 +230,10 @@ inline Bytes write_eti_ni(const LogicalFrame& f) {
     }
     detail::put16(out, edi::crc16(out.data() + main_stream, out.size() - main_stream));
     detail::put16(out, 0xFFFF);  // reserved
-    if (f.has_time) {  // TIST: TSTA in the upper 24 bits
+    if (f.has_time) {  // TIST (ETS 300 799, table C.2): a reserved byte FF, then the 24 bits of the time stamp
+        out.push_back(0xFF);
         out.push_back(static_cast<std::uint8_t>(f.tsta >> 16));
         detail::put16(out, f.tsta & 0xFFFFU);
-        out.push_back(0xFF);
     } else {
         out.insert(out.end(), 4, 0xFF);  // null time stamp
     }
@@ -294,7 +294,7 @@ inline bool read_eti_ni(const Bytes& in, LogicalFrame& out) {
         return false;
     }
     at += 4;  // EOF
-    const std::uint32_t tsta = (static_cast<std::uint32_t>(in[at]) << 16) | edi::detail_edi::be16(in.data() + at + 1);
+    const std::uint32_t tsta = (static_cast<std::uint32_t>(in[at + 1]) << 16) | edi::detail_edi::be16(in.data() + at + 2);
     if (tsta < kTstaPerSecond) {
         f.has_time = true;  // ETI carries no seconds
         f.tsta = tsta;
