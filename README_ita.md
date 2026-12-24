@@ -45,7 +45,7 @@ GPL-3.0-or-later - see LICENSE
 | Tecnologie | C++20 |
 | Destinazione | Linux sul modulo di calcolo |
 | Licenza | GPL-3.0-or-later |
-| Test | 34 (`ctest`) |
+| Test | 36 (`ctest`) |
 
 ## 📡 Che cos'è
 
@@ -87,7 +87,7 @@ L'elemento DETI segue ETSI TS 102 693 (figura 6): flag e contatore delle trame (
 
 ### Canale di informazione veloce (FIC)
 
-`include/synwave/fic.hpp` crea il FIC di un ensemble DAB in modo di trasmissione I da un elenco di sottocanali e servizi (ETSI EN 300 401): 30 byte di FIG e un CRC in ogni FIB, tre FIB ogni 24 ms. `Carousel::next` dà i 96 byte del CIF successivo: FIG 0/0 per primo in uno ogni quattro, FIG 0/1 e FIG 0/2 per intero ogni 96 ms, e le etichette (FIG 1/0 e FIG 1/1) nello spazio che resta, ciascuna almeno una volta al secondo. Solo audio in modo stream con protezione dagli errori uguale degli insiemi A e B o, per l'audio DAB, protezione diseguale (`include/synwave/uep.hpp`, tabelle 8 e 15), e identificatori di servizio a 16 bit: niente dati a pacchetto né collegamenti. Data e ora, paese, lingua, tipo di programma, annunci e segnalazione dello slideshow sono opzionali (vedi `docs/RUNNING.md`). Produce byte su un host.
+`include/synwave/fic.hpp` crea il FIC di un ensemble DAB in modo di trasmissione I da un elenco di sottocanali e servizi (ETSI EN 300 401): 30 byte di FIG e un CRC in ogni FIB, tre FIB ogni 24 ms. `Carousel::next` dà i 96 byte del CIF successivo: FIG 0/0 per primo in uno ogni quattro, FIG 0/1 e FIG 0/2 per intero ogni 96 ms, e le etichette (FIG 1/0 e FIG 1/1) nello spazio che resta, ciascuna almeno una volta al secondo. Solo audio in modo stream con protezione dagli errori uguale degli insiemi A e B o, per l'audio DAB, protezione diseguale (`include/synwave/uep.hpp`, tabelle 8 e 15), e identificatori di servizio a 16 bit. Sono segnalati anche componenti a pacchetto con identificatori di servizio a 32 bit, collegamenti tra servizi, informazioni sulle frequenze ed etichette estese (FIG 2) (`docs/SIGNALLING.md`); i pacchetti veri e propri non vengono prodotti qui. Data e ora, paese, lingua, tipo di programma, annunci e segnalazione dello slideshow sono opzionali (vedi `docs/RUNNING.md`). Produce byte su un host.
 
 ### Multiplex e uscita ETI ed EDI
 
@@ -103,7 +103,7 @@ L'elemento DETI segue ETSI TS 102 693 (figura 6): flag e contatore delle trame (
 
 ## 🔧 Cosa c'è oggi
 
-Un controllo della frequenza prevista rispetto alle bande FM e DAB, il modello del segnale composito FM e il generatore RDS di base, il lettore dell'ingresso EDI, il generatore del FIC DAB, un multiplexer con uscite ETI ed EDI, lo strato PFT, il testo di configurazione del multiplex e un modello di riferimento della codifica di canale e dell'OFDM, in C++, con test su computer. Un servizio collega il multiplexer alle sorgenti via file o rete, con marche temporali e informazioni di servizio opzionali. Il multiplexer non ha dati a pacchetto né collegamenti. Nulla è stato scambiato con altri apparati. L'EDI può anche passare per due percorsi di rete, riuniti in ingresso, con statistiche di perdita e iniezione di guasti per i test; provato solo su computer e sull'indirizzo di loopback. Sono simulati anche una rete isofrequenza e la perdita del riferimento di tempo, solo su computer; nulla viene emesso. I servizi DAB possono usare anche la protezione dagli errori diseguale o l'insieme B di quella uguale. Un inoltratore (`synwave-ediforward`) rinvia via UDP e TCP un flusso EDI ricevuto, e un motore di segnale FM scrive blocchi di composito per una FPGA simulata. Ogni uscita di rete è spenta per impostazione predefinita.
+Un controllo della frequenza prevista rispetto alle bande FM e DAB, il modello del segnale composito FM e il generatore RDS di base, il lettore dell'ingresso EDI, il generatore del FIC DAB, un multiplexer con uscite ETI ed EDI, lo strato PFT, il testo di configurazione del multiplex e un modello di riferimento della codifica di canale e dell'OFDM, in C++, con test su computer. Un servizio collega il multiplexer alle sorgenti via file o rete, con marche temporali e informazioni di servizio opzionali. Il multiplexer segnala componenti a pacchetto, collegamenti tra servizi e informazioni sulle frequenze; non produce i pacchetti veri e propri. Nulla è stato scambiato con altri apparati. L'EDI può anche passare per due percorsi di rete, riuniti in ingresso, con statistiche di perdita e iniezione di guasti per i test; provato solo su computer e sull'indirizzo di loopback. Sono simulati anche una rete isofrequenza e la perdita del riferimento di tempo, solo su computer; nulla viene emesso. I servizi DAB possono usare anche la protezione dagli errori diseguale o l'insieme B di quella uguale. Un inoltratore (`synwave-ediforward`) rinvia via UDP e TCP un flusso EDI ricevuto, e un motore di segnale FM scrive blocchi di composito per una FPGA simulata. Ogni uscita di rete è spenta per impostazione predefinita.
 
 ## 📊 Stato del progetto
 

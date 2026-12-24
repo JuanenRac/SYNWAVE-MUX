@@ -29,6 +29,7 @@ All notable changes to this project are documented here.
 ### Changed
 
 - Project manifest: `evidence` is now `simulator`, from `tests/e2e_chain.py` (the chain into a simulated FPGA, workflow `Chain`). The maturity does not change; nothing has run on hardware.
+- README (eight languages) and architecture page: service linking, frequency information and packet components are signalled; the number of automated tests.
 
 ## [0.0.4] - FM and DAB signal engines and the DAB chain service
 
