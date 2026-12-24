@@ -177,6 +177,33 @@ int main() {
         CHECK(stood_in > 10 && engine.stats().substituted == stood_in);
     }
 
+    // a source faster or slower than the engine: five frames are left out or repeated, and the counter does not jump
+    for (const int every : {20, -20}) {
+        dabengine::Engine engine(udp_config());
+        Source source;
+        CHECK(source.open());
+        edi::OutputConfig plain;
+        edi::Packetizer packetizer(plain);
+        unsigned expected = 0;
+        for (int t = 0; t < 1500; ++t) {
+            const std::int64_t now = kStart + static_cast<std::int64_t>(t) * 24;
+            // one frame more than the ticks every `every` ticks, or one less
+            const int count = t % 20 == 19 ? (every > 0 ? 2 : 0) : 1;
+            for (int i = 0; i < count; ++i) {
+                for (const auto& packet : packetizer.packetize(source.next(now))) {
+                    engine.datagram(0, packet, now);
+                }
+            }
+            for (const dabengine::Delivered& d : engine.tick(now)) {
+                CHECK(d.logical.cif_count == expected % 5000);
+                ++expected;
+            }
+        }
+        CHECK(every > 0 ? engine.stats().dropped >= 40 && engine.stats().repeated == 0
+                        : engine.stats().repeated >= 40 && engine.stats().dropped == 0);
+        CHECK(engine.stats().substituted == 0 && engine.held() < 40);
+    }
+
     // the input ends: substitutes, then nothing
     {
         dabengine::Config config = udp_config();

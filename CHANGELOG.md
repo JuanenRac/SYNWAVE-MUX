@@ -6,6 +6,8 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- DAB signal engine: outside a single frequency network it runs on a steady clock, so a correction of the time of the computer does not disturb it. The end-to-end test waits for the engines to listen and judges only a run without timing events.
+- DAB signal engine: the drift of the source is judged on the average level of the buffer, so that a burst of losses or late datagrams no longer makes it repeat or leave out frames.
 - DAB signal engine `synwave-signal-dab` (`include/synwave/dab_engine.hpp`, example in `docs/examples/signal_dab.conf`, guide in `docs/RUNNING.md`): it takes an ensemble as EDI (UDP with PFT and two paths, or TCP), orders the frames, stands in for lost ones with marked substitutes, keeps its own CIF count, corrects the drift of the source, falls back to an emergency ETI file and hands logical frames with a CRC-32C (`dab_area.hpp`) to a simulated FPGA through the shared area. On the same input it can hold each frame for its time stamp in a single frequency network and send what it delivers as EDI again. Network output and the network mode are off by default. Tested with packet loss on a virtual clock and end to end over the loopback address. Simulation only; nothing is transmitted.
 - FM signal engine: the audio gain of the MPX power control is multiplied in double precision.
 - FM signal engine: the multiplex power after ITU-R BS.412 is measured and printed, and with `mpx_power_control = true` (off by default) the gain of the audio, never of the pilot or RDS, keeps it at or below 0 dBr (`mpx_power.hpp`, a copy of the one of SYNWAVE-MEDIA). Synthetic signals only.

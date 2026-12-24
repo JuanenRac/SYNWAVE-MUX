@@ -38,6 +38,7 @@ using Bytes = std::vector<std::uint8_t>;
 
 constexpr std::int64_t kFrameMs = 24;
 constexpr std::int64_t kDriftMargin = 10;      // frames above or below the wanted level before it is corrected
+constexpr double kLevelWeight = 1.0 / 64.0;    // of each tick in the average level: about 1.5 s
 constexpr std::int64_t kDriftStep = 5;         // frames left out or repeated: a DAB+ super frame lasts five
 constexpr std::int64_t kMaxHeld = 600;         // frames; more, or an older one, means the source started again
 constexpr std::int64_t kArrivingMs = 100;      // the source is delivering now
@@ -532,12 +533,18 @@ private:
         const std::int64_t level = *highest_ - *next_ + 1;
         const std::int64_t wanted = config_.buffer_frames;
         const bool arriving = quiet < kArrivingMs;
-        if (arriving && level > wanted + kDriftMargin) {  // the source is faster than we are
+        // Drift is slow: the average level says it, so that a burst of losses or a late datagram is not taken for it.
+        if (arriving) {
+            average_level_ += (static_cast<double>(level) - average_level_) * kLevelWeight;
+        }
+        if (arriving && average_level_ > static_cast<double>(wanted + kDriftMargin)) {  // the source is faster than we are
+            average_level_ -= static_cast<double>(kDriftStep);
             *next_ += kDriftStep;
             stats_.dropped += static_cast<std::size_t>(kDriftStep);
             buffer_.erase(buffer_.begin(), buffer_.lower_bound(*next_));
-        } else if (arriving && level < wanted - kDriftMargin && level > 0 &&
+        } else if (arriving && average_level_ < static_cast<double>(wanted - kDriftMargin) &&
                    recent_.size() == static_cast<std::size_t>(kDriftStep) && now_ms - repeated_ms_ >= 1000) {  // or slower
+            average_level_ += static_cast<double>(kDriftStep);
             repeat_ = recent_;
             repeated_ms_ = now_ms;
             stats_.repeated += repeat_.size();
@@ -584,6 +591,7 @@ private:
                 start += 4;
             }
             next_ = start;
+            average_level_ = static_cast<double>(*highest_ - start + 1);
             recent_.clear();
             repeat_.clear();
             // every place of the group needs something to stand in with, even one not seen yet
@@ -725,6 +733,7 @@ private:
     std::optional<std::int64_t> last_arrival_ms_;
     std::optional<std::int64_t> good_since_ms_;
     std::int64_t last_index_ = 0;
+    double average_level_ = 0.0;  // frames held, while the input arrives
     std::int64_t repeated_ms_ = 0;
     std::size_t file_at_ = 0;
     std::uint64_t emit_units_ = 0;

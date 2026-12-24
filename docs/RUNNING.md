@@ -195,7 +195,7 @@ The input is UDP (AF packets or PFT fragments, with an optional second path) or 
 | Order | Frames are placed by their count; `buffer_frames` (20) are held before the first one leaves, which starts a group of four |
 | Missing frame | A substitute: the same sub-channels, the FIC last seen for that place in the group of four, every data byte 0x55, marked as substitute |
 | Counter | The engine writes its own CIF count (FIG 0/0 and the CRC of its FIB); it does not jump when the source changes |
-| Drift of the source | With 10 frames more or less than wanted, five are left out or repeated |
+| Drift of the source | With the average level (about 1.5 s) 10 frames above or below the wanted one, five are left out or repeated; a burst of losses is not taken for drift |
 | Input lost | After `file_after_ms` the emergency ETI file, if one of the same ensemble is set; back after `return_after_ms` of good input. Without a file the frames end after `off_after_ms` |
 
 **Single frequency network:** with `sfn_enabled = on` each frame is held until its time stamp plus `sfn_delay_ms` and leaves `sfn_lead_ms` before that instant; nothing is rewritten, a missing instant gets a substitute, and without `time_reference = simulated` nothing is delivered. There is no real 1 PPS or time reference: the clock of the computer stands for it.
