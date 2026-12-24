@@ -16,8 +16,11 @@ WatchdogSec=30
 TimeoutStopSec=20
 DynamicUser=yes
 StateDirectory=synwave-chain
-# Lets a program on the same computer read the statistics file.
 StateDirectoryMode=0755
+# For the statistics file (statistics_file = /run/synwave-chain/statistics.json), read by a program on the same
+# computer: the state directory of a dynamic user cannot be entered by others.
+RuntimeDirectory=synwave-chain
+RuntimeDirectoryMode=0755
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
