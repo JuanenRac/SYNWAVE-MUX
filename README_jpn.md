@@ -45,7 +45,7 @@ GPL-3.0-or-later - see LICENSE
 | 技術構成 | C++20 |
 | 対象 | 演算モジュール上の Linux |
 | ライセンス | GPL-3.0-or-later |
-| テスト | 30 (`ctest`) |
+| テスト | 33 (`ctest`) |
 
 ## 📡 これは何か
 

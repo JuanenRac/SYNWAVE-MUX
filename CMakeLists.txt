@@ -109,3 +109,27 @@ find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
   add_test(NAME test_chain COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_chain.py")
 endif()
+
+# The DAB signal engine (tools/synwave_signal_dab.cpp), against a simulated FPGA, and its tests.
+add_executable(synwave-signal-dab tools/synwave_signal_dab.cpp)
+target_include_directories(synwave-signal-dab PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+if(NOT MSVC)
+  target_compile_options(synwave-signal-dab PRIVATE -O2)
+endif()
+synwave_test(test_signal_dab)
+target_compile_definitions(test_signal_dab PRIVATE SYNWAVE_MUX_EXAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/docs/examples")
+if(NOT MSVC)
+  target_compile_options(test_signal_dab PRIVATE -O2)
+endif()
+add_test(NAME signal_dab_example
+         COMMAND synwave-signal-dab --config "${CMAKE_CURRENT_SOURCE_DIR}/docs/examples/signal_dab.conf" --check)
+if(WIN32)
+  target_link_libraries(synwave-signal-dab PRIVATE ws2_32)
+  target_link_libraries(test_signal_dab PRIVATE ws2_32)
+elseif(Python3_Interpreter_FOUND)
+  # The multiplexer, a relay that loses datagrams and the engine, over the loopback address.
+  add_test(NAME e2e_signal_dab
+           COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e_signal_dab.py"
+                   --muxd $<TARGET_FILE:synwave-muxd> --engine $<TARGET_FILE:synwave-signal-dab>)
+  set_tests_properties(e2e_signal_dab PROPERTIES TIMEOUT 120)
+endif()
