@@ -23,7 +23,7 @@ int main() {
     CHECK(dab::parse_multiplex_config(content.str(), e).empty());
     CHECK(e.eid == 0x4FFF && e.label == "SYNWAVE Lab" && !e.alarm);
     CHECK(e.sub_channels.size() == 2 && e.sub_channels[0].id == 1 && e.sub_channels[0].bitrate_kbps == 64);
-    CHECK(e.sub_channels[1].id == 5 && e.sub_channels[1].level == 1);
+    CHECK(e.sub_channels[1].id == 5 && e.sub_channels[1].level == 3 && e.sub_channels[1].protection == fic::Protection::Uep);
     CHECK(e.services.size() == 2 && e.services[1].sid == 0x4002 && e.services[1].components[0].ascty == fic::kAsctyDab);
     dab::Multiplexer mux;
     CHECK(mux.configure(e).empty());
@@ -44,7 +44,8 @@ int main() {
     CHECK(refused("[ensemble]\nid = 1\nid = 2", "line 3: repeated key"));
     CHECK(refused("[ensemble]\ncolour = red", "line 2: unknown key colour"));
     CHECK(refused("[ensemble]\nid", "line 2: expected key = value"));
-    CHECK(refused("[subchannel 1]\nlevel = 5", "line 2: bad value for level"));
+    CHECK(refused("[subchannel 1]\nlevel = 6", "line 2: bad value for level"));
+    CHECK(refused("[subchannel 1]\nprotection = eep", "line 2: bad value for protection"));
     CHECK(refused("[service 1]\ncomponent = 1", "line 2: bad value for component"));
     CHECK(refused("[service 1]\ncomponent = 1 mp3", "line 2: bad value for component"));
     CHECK(!dab::parse_multiplex_config("[ensemble]\nid = 1\nlabel = A\n", e).empty());  // no sub-channel

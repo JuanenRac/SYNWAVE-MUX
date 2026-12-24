@@ -16,7 +16,7 @@
 namespace synwave::mux::dab {
 
 // Channel coding of DAB after ETSI EN 300 401: energy dispersal (clause 10), the punctured convolutional code (clause 11,
-// equal error protection, set A) and time interleaving (clause 12). A reference model on a host, with one value (0 or 1) in a
+// equal error protection of sets A and B, and unequal error protection) and time interleaving (clause 12). A reference model on a host, with one value (0 or 1) in a
 // byte for each bit; it is not fast and nothing is transmitted.
 
 using Bits = std::vector<std::uint8_t>;
@@ -101,12 +101,18 @@ constexpr std::uint32_t puncturing_vector(unsigned index) {
 
 constexpr std::uint32_t kTailVector = 0xCCCCCC00U;  // 1100 six times, over 24 bits
 
-// Blocks of 128 mother bits: the first l1 are punctured with pi1, the next l2 with pi2.
+// Blocks of 128 mother bits: the first l1 are punctured with pi1, the next l2 with pi2, then l3 with pi3 and l4 with pi4
+// (equal protection uses the first two only). `padding` zero bits follow the codeword.
 struct Profile {
     unsigned l1 = 0;
     unsigned l2 = 0;
     unsigned pi1 = 0;
     unsigned pi2 = 0;
+    unsigned l3 = 0;
+    unsigned l4 = 0;
+    unsigned pi3 = 0;
+    unsigned pi4 = 0;
+    unsigned padding = 0;
 };
 
 // Equal error protection, set A (table 18), for a bit rate of n times 8 kbit/s and level 1-A to 4-A. All zero when the bit
@@ -128,27 +134,58 @@ constexpr Profile eep_a_profile(unsigned bitrate_kbps, unsigned level) {
     return Profile{4 * n - 3, 2 * n + 3, 3, 2};
 }
 
-// The punctured codeword of an input of 32 (l1 + l2) bits, tail included. Empty when the input has another length or the
+// Equal error protection, set B (table 20), for a bit rate of n times 32 kbit/s and level 1-B to 4-B. All zero when the
+// bit rate or the level is out of range.
+constexpr Profile eep_b_profile(unsigned bitrate_kbps, unsigned level) {
+    if (bitrate_kbps < 32 || bitrate_kbps > 1824 || bitrate_kbps % 32 != 0 || level < 1 || level > 4) {
+        return Profile();
+    }
+    constexpr unsigned first[4] = {10, 6, 4, 2};
+    return Profile{24 * (bitrate_kbps / 32) - 3, 3, first[level - 1], first[level - 1] - 1};
+}
+
+// Unequal error protection (table 15). All zero when the standard has no profile for the bit rate and level.
+constexpr Profile uep_profile(unsigned bitrate_kbps, unsigned level) {
+    const int index = uep::table_index(bitrate_kbps, level);
+    if (index < 0) {
+        return Profile();
+    }
+    const uep::Row& r = uep::kRows[static_cast<std::size_t>(index)];
+    return Profile{r.l[0], r.l[1], r.pi[0], r.pi[1], r.l[2], r.l[3], r.pi[2], r.pi[3], r.padding};
+}
+
+// The punctured codeword of an input of 32 (l1 + l2 + l3 + l4) bits, tail and padding included. Empty when the input has another length or the
 // profile is not one.
 inline Bits convolutional_code(const Bits& in, const Profile& profile) {
-    const std::size_t blocks = static_cast<std::size_t>(profile.l1) + profile.l2;
-    if (blocks == 0 || in.size() != blocks * 32 || puncturing_vector(profile.pi1) == 0 ||
-        puncturing_vector(profile.pi2) == 0) {
+    const std::size_t length[4] = {profile.l1, profile.l2, profile.l3, profile.l4};
+    const unsigned index[4] = {profile.pi1, profile.pi2, profile.pi3, profile.pi4};
+    std::size_t blocks = 0;
+    for (std::size_t part = 0; part < 4; ++part) {
+        if (length[part] != 0 && puncturing_vector(index[part]) == 0) {
+            return Bits();
+        }
+        blocks += length[part];
+    }
+    if (blocks == 0 || in.size() != blocks * 32) {
         return Bits();
     }
     const Bits mother = mother_code(in);
     Bits out;
-    for (std::size_t i = 0; i < blocks * 128; ++i) {
-        const std::uint32_t vector = puncturing_vector(i / 128 < profile.l1 ? profile.pi1 : profile.pi2);
-        if ((vector >> (31 - i % 32)) & 1U) {
-            out.push_back(mother[i]);
+    std::size_t i = 0;
+    for (std::size_t part = 0; part < 4; ++part) {
+        const std::uint32_t vector = puncturing_vector(index[part]);
+        for (const std::size_t end = i + length[part] * 128; i < end; ++i) {
+            if ((vector >> (31 - i % 32)) & 1U) {
+                out.push_back(mother[i]);
+            }
         }
     }
-    for (std::size_t i = 0; i < kTailBits; ++i) {
-        if ((kTailVector >> (31 - i)) & 1U) {
-            out.push_back(mother[blocks * 128 + i]);
+    for (std::size_t t = 0; t < kTailBits; ++t) {
+        if ((kTailVector >> (31 - t)) & 1U) {
+            out.push_back(mother[blocks * 128 + t]);
         }
     }
+    out.insert(out.end(), profile.padding, 0);
     return out;
 }
 
@@ -162,15 +199,19 @@ inline Bits code_fic(const std::vector<std::uint8_t>& fibs) {
     return convolutional_code(bits, Profile{21, 3, 16, 15});
 }
 
-// One logical frame of a sub-channel (bit rate times 3 bytes) with EEP set A (clauses 10.3 and 11.3.2). The result fills the
-// capacity units of the sub-channel exactly. Empty when the length or the level is out of range.
-inline Bits code_sub_channel(const std::vector<std::uint8_t>& data, unsigned level) {
-    if (data.empty() || data.size() % 24 != 0 || data.size() > 1728 * 3) {
+// One logical frame of a sub-channel (bit rate times 3 bytes) with its protection (clauses 10.3 and 11.3). The result fills
+// the capacity units of the sub-channel exactly. Empty when there is no such profile.
+inline Bits code_sub_channel(const std::vector<std::uint8_t>& data, unsigned level,
+                             fic::Protection protection = fic::Protection::EepA) {
+    if (data.empty() || data.size() % 24 != 0 || data.size() > 1824 * 3) {
         return Bits();
     }
     Bits bits = unpack_bits(data.data(), data.size());
     disperse_energy(bits);
-    return convolutional_code(bits, eep_a_profile(static_cast<unsigned>(data.size() / 3), level));
+    const unsigned rate = static_cast<unsigned>(data.size() / 3);
+    return convolutional_code(bits, protection == fic::Protection::Uep    ? uep_profile(rate, level)
+                                    : protection == fic::Protection::EepB ? eep_b_profile(rate, level)
+                                                                          : eep_a_profile(rate, level));
 }
 
 // How many logical frames the bit at position i waits (table 21): the four bits of i modulo 16 in reverse order.

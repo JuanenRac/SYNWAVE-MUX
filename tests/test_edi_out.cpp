@@ -24,7 +24,7 @@ fic::Ensemble example() {
     e.label = "SYNWAVE Lab";
     e.short_label = "SYNWAVE";
     e.sub_channels = {{1, 128, 3}, {5, 96, 2}};
-    e.services = {{0x4001, "Radio One", "One", {{1, fic::kAsctyDabPlus}}}, {0x4002, "Radio Two", "Two", {{5, fic::kAsctyDab}}}};
+    e.services = {{0x4001, "Radio One", "One", {{1, fic::kAsctyDabPlus}}}, {0x4002, "Radio Two", "Two", {{5, fic::kAsctyDabPlus}}}};
     return e;
 }
 

@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "synwave/edi.hpp"
+#include "synwave/uep.hpp"
 
 namespace synwave::mux::fic {
 
@@ -23,8 +24,8 @@ namespace synwave::mux::fic {
 // CRC (clause 5.2.1), FIG 0/0 ensemble information, FIG 0/1 sub-channel organisation, FIG 0/2 service organisation and the
 // labels FIG 1/0 and FIG 1/1. When the ensemble asks for them it also carries FIG 0/5 (language), 0/7 (configuration),
 // 0/8 (component identifier), 0/9 (country and local time offset), 0/10 (date and time), 0/13 (user applications),
-// 0/17 (programme type), 0/18 (announcement support) and 0/19 (announcement switching). Only MSC stream audio with equal
-// error protection, profile A, and 16-bit service identifiers.
+// 0/17 (programme type), 0/18 (announcement support) and 0/19 (announcement switching). Only MSC stream audio (equal error
+// protection of sets A and B, and unequal error protection) and 16-bit service identifiers.
 // It makes bytes on a host; no multiplex has been transmitted or received with them.
 
 constexpr std::size_t kFibBytes = 32;
@@ -43,10 +44,14 @@ using Bytes = std::vector<std::uint8_t>;
 using Fib = std::array<std::uint8_t, kFibBytes>;
 using CifFic = std::array<std::uint8_t, kFibsPerCif * kFibBytes>;
 
+// Error protection of a sub-channel (clause 11.3): equal, set A or set B, or unequal.
+enum class Protection { EepA, EepB, Uep };
+
 struct SubChannel {
     unsigned id = 0;            // 0 to 63
-    unsigned bitrate_kbps = 0;  // multiple of 8
-    unsigned level = 3;         // protection level 1-A to 4-A
+    unsigned bitrate_kbps = 0;  // multiple of 8; of 32 with set B; one of table 8 with unequal protection
+    unsigned level = 3;         // protection level 1 to 4, or 1 to 5 with unequal protection
+    Protection protection = Protection::EepA;
 };
 
 struct Component {
@@ -98,9 +103,19 @@ struct Switching {
 
 constexpr unsigned kUserAppSlideshow = 0x002;
 
-constexpr unsigned capacity_units(unsigned bitrate_kbps, unsigned level) {
-    constexpr unsigned factor[4] = {12, 8, 6, 4};
-    return level >= 1 && level <= 4 ? (bitrate_kbps / 8) * factor[level - 1] : 0;
+// Capacity units of a sub-channel (tables 8, 9 and 10); 0 when the standard has no such profile.
+constexpr unsigned capacity_units(unsigned bitrate_kbps, unsigned level, Protection protection = Protection::EepA) {
+    if (protection == Protection::Uep) {
+        const int index = uep::table_index(bitrate_kbps, level);
+        return index < 0 ? 0 : uep::kRows[static_cast<std::size_t>(index)].size;
+    }
+    constexpr unsigned factor_a[4] = {12, 8, 6, 4};
+    constexpr unsigned factor_b[4] = {27, 21, 18, 15};
+    const unsigned step = protection == Protection::EepA ? 8 : 32;
+    if (level < 1 || level > 4 || bitrate_kbps % step != 0) {
+        return 0;
+    }
+    return (bitrate_kbps / step) * (protection == Protection::EepA ? factor_a : factor_b)[level - 1];
 }
 
 // A label uses the characters that have the same code in ASCII and in the EBU Latin repertoire (ETSI TS 101 756, annex C).
@@ -190,10 +205,18 @@ inline std::string validate(const Ensemble& e) {
         if (s.id > 63 || !sub_channel_ids.insert(s.id).second) {
             return "sub-channel ids must be 0 to 63 and unique";
         }
-        if (s.bitrate_kbps < 8 || s.bitrate_kbps > 1728 || s.bitrate_kbps % 8 != 0 || s.level < 1 || s.level > 4) {
+        if (s.protection == Protection::EepA &&
+            (s.bitrate_kbps < 8 || s.bitrate_kbps > 1728 || s.bitrate_kbps % 8 != 0 || s.level < 1 || s.level > 4)) {
             return "a sub-channel needs a bit rate that is a multiple of 8 kbit/s and a protection level from 1 to 4";
         }
-        units += capacity_units(s.bitrate_kbps, s.level);
+        if (s.protection == Protection::EepB &&
+            (s.bitrate_kbps < 32 || s.bitrate_kbps > 1824 || capacity_units(s.bitrate_kbps, s.level, s.protection) == 0)) {
+            return "set B needs a bit rate that is a multiple of 32 kbit/s and a protection level from 1 to 4";
+        }
+        if (s.protection == Protection::Uep && uep::table_index(s.bitrate_kbps, s.level) < 0) {
+            return "unequal error protection has no profile for this bit rate and level";
+        }
+        units += capacity_units(s.bitrate_kbps, s.level, s.protection);
         if (units > kCapacityUnits) {
             return "the sub-channels need more than 864 capacity units";
         }
@@ -232,6 +255,18 @@ inline std::string validate(const Ensemble& e) {
             if (component.ascty > 63) {
                 return "audio service component type must be between 0 and 63";
             }
+            // Clause 6.2.1: DAB+ uses equal protection; DAB audio uses unequal protection at the bit rates of table 8.
+            for (const SubChannel& s : e.sub_channels) {
+                if (s.id != component.subchannel_id) {
+                    continue;
+                }
+                if (component.ascty == kAsctyDabPlus && s.protection == Protection::Uep) {
+                    return "DAB+ audio needs equal error protection";
+                }
+                if (component.ascty == kAsctyDab && s.protection != Protection::Uep && uep::has_bitrate(s.bitrate_kbps)) {
+                    return "DAB audio at this bit rate needs unequal error protection";
+                }
+            }
         }
     }
     return std::string();
@@ -246,19 +281,26 @@ inline Bytes fig_0_0(const Ensemble& e, unsigned cif_count) {
     return detail::fig(0, data);
 }
 
-// FIG 0/1 in the long form, as many FIGs as the sub-channels need. The ensemble must have been validated.
+// FIG 0/1, the short form for unequal protection and the long form for equal protection, as many FIGs as the sub-channels
+// need. The ensemble must have been validated.
 inline std::vector<Bytes> fig_0_1(const Ensemble& e) {
     std::vector<Bytes> out;
     Bytes data = {0x01};
     unsigned start = 0;
     for (const SubChannel& s : e.sub_channels) {
-        if (data.size() + 4 > detail::kMaxFigData) {
+        const bool short_form = s.protection == Protection::Uep;
+        if (data.size() + (short_form ? 3U : 4U) > detail::kMaxFigData) {
             out.push_back(detail::fig(0, data));
             data = {0x01};
         }
-        const unsigned size = capacity_units(s.bitrate_kbps, s.level);
+        const unsigned size = capacity_units(s.bitrate_kbps, s.level, s.protection);
         detail::put16(data, (s.id << 10) | start);
-        detail::put16(data, 0x8000U | ((s.level - 1U) << 10) | size);  // long form, option 000
+        if (short_form) {  // short/long 0, table switch 0, table index of table 8
+            data.push_back(static_cast<std::uint8_t>(uep::table_index(s.bitrate_kbps, s.level)));
+        } else {
+            const unsigned option = s.protection == Protection::EepB ? 1U : 0U;
+            detail::put16(data, 0x8000U | (option << 12) | ((s.level - 1U) << 10) | size);
+        }
         start += size;
     }
     out.push_back(detail::fig(0, data));

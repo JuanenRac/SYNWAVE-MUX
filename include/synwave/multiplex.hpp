@@ -63,6 +63,15 @@ struct MultiplexConfig {
 // Equal error protection, set A: flag 1, option 000, level 1-A to 4-A as 0 to 3.
 constexpr unsigned tpl_eep_a(unsigned level) { return 0x20U | (level - 1U); }
 
+// The type and protection level of a sub-channel (ETS 300 799, table 6): for unequal protection 0, a reserved 1, the table
+// switch 0 and level - 1; for equal protection 1, the option (set A 000, set B 001) and level - 1.
+constexpr unsigned tpl_of(fic::Protection protection, unsigned level) {
+    if (protection == fic::Protection::Uep) {
+        return 0x10U | (level - 1U);
+    }
+    return tpl_eep_a(level) | (protection == fic::Protection::EepB ? 0x04U : 0U);
+}
+
 class Multiplexer {
 public:
     explicit Multiplexer(const MultiplexConfig& config = MultiplexConfig()) : config_(config) {}
@@ -84,9 +93,9 @@ public:
             Input input;
             input.id = s.id;
             input.sad = start;
-            input.tpl = tpl_eep_a(s.level);
+            input.tpl = tpl_of(s.protection, s.level);
             input.size = static_cast<std::size_t>(s.bitrate_kbps) * 3U;
-            start += fic::capacity_units(s.bitrate_kbps, s.level);
+            start += fic::capacity_units(s.bitrate_kbps, s.level, s.protection);
             bytes += input.size;
             inputs.push_back(std::move(input));
         }

@@ -159,8 +159,13 @@ inline std::string parse_multiplex_config(std::string_view text, fic::Ensemble& 
         } else if (section == Section::SubChannel && key == "bitrate_kbps") {
             ok = mux::detail::to_unsigned(value, 10, whole) && whole <= 1728;
             e.sub_channels.back().bitrate_kbps = static_cast<unsigned>(whole);
+        } else if (section == Section::SubChannel && key == "protection") {
+            ok = value == "eep-a" || value == "eep-b" || value == "uep";
+            e.sub_channels.back().protection = value == "eep-b" ? fic::Protection::EepB
+                                               : value == "uep" ? fic::Protection::Uep
+                                                                : fic::Protection::EepA;
         } else if (section == Section::SubChannel && key == "level") {
-            ok = mux::detail::to_unsigned(value, 10, whole) && whole >= 1 && whole <= 4;
+            ok = mux::detail::to_unsigned(value, 10, whole) && whole >= 1 && whole <= 5;
             e.sub_channels.back().level = static_cast<unsigned>(whole);
         } else if (section == Section::Service && key == "label") {
             e.services.back().label = std::string(value);
