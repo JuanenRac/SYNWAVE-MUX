@@ -56,7 +56,7 @@ install -d -m 755 "$TARGET"
 # The settings folder of an installed server keeps the permissions it has.
 [ -d "$SETTINGS" ] || install -d -m 755 "$SETTINGS"
 install -m 755 "$BUILD/synwave-muxd" "$TARGET/"
-for name in synwave_stations.py station_audio.py station_model.py station_net.py station_text.py synwave_chain.py; do
+for name in chain_network.py synwave_stations.py station_audio.py station_model.py station_net.py station_text.py synwave_chain.py; do
     install -m 644 "$SOURCE/tools/$name" "$TARGET/"
 done
 install -m 644 "$SOURCE/docs/examples/stations.example.json" "$TARGET/"

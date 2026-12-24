@@ -29,7 +29,11 @@ import tempfile
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = "1.1"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import chain_network  # noqa: E402
+
+SCHEMA_VERSION = "1.2"
 STATUS_MS = 500  # how often the programs write their state
 STABLE_S = 60.0  # running this long, the next restart waits the first delay again
 STOP_WAIT_S = 5.0
@@ -104,7 +108,7 @@ def multiplex_sub_channels(text: str) -> dict:
 
 
 class Config:
-    def __init__(self, path: Path, multiplex_override: Path = None):
+    def __init__(self, path: Path, multiplex_override: Path = None, network_override: dict = None):
         self.folder = path.resolve().parent
         self.path = path
         self.multiplex_file = None
@@ -169,12 +173,19 @@ class Config:
             self.multiplex_file = multiplex_override.resolve()
         self.data_dir = (self.folder / data_dir).resolve()
         self.statistics_file = (self.data_dir / statistics).resolve()
+        if network_override is not None:  # takes the place of the network part of the file, whole
+            self.mux_settings = {key: value for key, value in self.mux_settings.items() if not chain_network.is_network_key(key)}
+            self.mux_settings.update(chain_network.mux_settings(network_override))
+            self.sources = {ident: source for ident, source in self.sources.items() if source[0] != "zmq"}
+            for item in network_override["inputs"]:
+                self.sources[item["subchannel"]] = ("zmq", f"{item['address']}:{item['port']}")
         for key, value in self.mux_settings.items():
             if key in OUTPUT_FILE_KEYS and value:
                 self.mux_settings[key] = str((self.data_dir / value).resolve())
             elif key == "control_file" and value:
                 self.mux_settings[key] = str(self.input_path(value))
         self.check_sources()
+        self.network = chain_network.from_settings(self.mux_settings, self.sources)
 
     def input_path(self, value: str) -> Path:
         return (self.folder / value).resolve()
@@ -393,6 +404,13 @@ class Chain:
         for child in self.children:  # the multiplexer first, so that it listens when the encoders connect
             child.supervise(time.monotonic())
 
+    def ensemble(self) -> dict:
+        if self.config.network["watch_multiplex"] and not (self.children[0].status or {}).get("multiplex_refused"):
+            text = read_text(self.config.multiplex_file)
+            if text is not None:
+                return multiplex_ensemble(text)
+        return self.config.ensemble
+
     def statistics(self, state=None) -> dict:
         now = time.monotonic()
         mux = self.children[0].status
@@ -408,8 +426,8 @@ class Chain:
                 "origin": "SIMULATED",
                 "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds"),
                 "state": state, "uptime_s": round(now - self.began, 1),
-                # As configured when the service started.
-                "ensemble": self.config.ensemble,
+                # As configured when the service started; read again when the multiplexer takes changes while it runs.
+                "ensemble": self.ensemble(), "network": self.config.network,
                 # An encoder that sends EDI over the network is an external one too.
                 "sources": [{"subchannel": ident, "source": "external" if kind in NETWORK_SOURCES else kind,
                              "bitrate_kbps": self.config.sub_channels[ident]["bitrate"] or None}
@@ -477,8 +495,30 @@ def read_request(path: Path):
         return None
 
 
+def read_network(path: Path):
+    """A kept network object, or None: that of the file of the operator."""
+    value = read_status(path)
+    try:
+        return None if value is None else chain_network.parse(value)
+    except chain_network.NetworkError:
+        return None
+
+
+def keep_network(path: Path, network) -> None:
+    if network is None:
+        Applier.discard(path)
+    else:
+        replace_file(path, json.dumps(network) + "\n")
+
+
+def operator_digest(config) -> str:
+    """Changes when a person changes the multiplex or the network settings by hand."""
+    network = "" if config.network == chain_network.empty() else json.dumps(config.network, sort_keys=True)
+    return digest(config.multiplex_text + network)
+
+
 class Applier:
-    """A new multiplex configuration, taken from apply_file and tried before it is kept.
+    """A new multiplex configuration, network settings or both, taken from apply_file and tried before they are kept.
 
     The file of the operator is never written. What is applied lives in data_dir/applied and is used while the file of the
     operator stays as it was; a change of that file by hand takes its place.
@@ -490,17 +530,23 @@ class Applier:
         self.active = self.folder / "active.conf"
         self.previous = self.folder / "previous.conf"
         self.before = self.folder / "before.conf"  # what runs again when a trial fails
+        # The network settings that go with each of the three; no file: those of the operator.
+        self.active_network = self.folder / "active.network.json"
+        self.previous_network = self.folder / "previous.network.json"
+        self.before_network = self.folder / "before.network.json"
         self.state_file = self.folder / "state.json"
         saved = read_status(self.state_file) or {}
         self.request_id = saved.get("request_id")
         self.action = saved.get("action")
         self.state = saved.get("state", "idle")
         self.detail = saved.get("detail", "")
-        self.in_use = saved.get("in_use") is True and saved.get("operator_sha256") == digest(config.multiplex_text)
-        if saved.get("operator_sha256") not in (None, digest(config.multiplex_text)):
+        self.in_use = saved.get("in_use") is True and saved.get("operator_sha256") == operator_digest(config)
+        if saved.get("operator_sha256") not in (None, operator_digest(config)):
             # The operator changed the file by hand: there is nothing to go back to.
             self.in_use = False
             self.discard(self.previous)
+            self.discard(self.previous_network)
+            self.discard(self.active_network)
         self.config = config
         self.deadline = None
 
@@ -517,7 +563,7 @@ class Applier:
 
     def save(self) -> None:
         document = {"request_id": self.request_id, "action": self.action, "state": self.state, "detail": self.detail,
-                    "in_use": self.in_use, "operator_sha256": digest(self.base.multiplex_text)}
+                    "in_use": self.in_use, "operator_sha256": operator_digest(self.base)}
         try:
             replace_file(self.state_file, json.dumps(document) + "\n")
         except OSError as error:
@@ -526,14 +572,17 @@ class Applier:
     def report(self) -> dict:
         current = self.config.multiplex_text
         previous = read_text(self.previous)
+        network = read_network(self.previous_network) or self.base.network
         return {"request_id": self.request_id, "action": self.action, "state": self.state, "detail": self.detail,
-                "revision": digest(current),
-                "can_revert": self.state != "applying" and previous is not None and previous != current}
+                "revision": digest(current), "takes_network": True,
+                "can_revert": self.state != "applying" and previous is not None
+                and (previous != current or network != self.config.network)}
 
-    def try_configuration(self, path: Path):
-        """(configuration, "") when both programs accept the multiplex in `path`, else (None, why not)."""
+    def try_configuration(self, path: Path, network: dict = None):
+        """(configuration, "") when both programs accept the multiplex in `path` with these network settings, else
+        (None, why not)."""
         try:
-            config = Config(self.base.path, multiplex_override=path)
+            config = Config(self.base.path, multiplex_override=path, network_override=network)
             problem = check(config)
         except ConfigError as error:
             config, problem = None, str(error)
@@ -545,10 +594,11 @@ class Applier:
             before = read_text(self.before)
             if before is not None:
                 replace_file(self.active, before)
+                keep_network(self.active_network, read_network(self.before_network))
                 self.in_use = True
             self.state, self.detail = "rolled_back", "the service stopped during the trial"
         if self.in_use:
-            config, problem = self.try_configuration(self.active)
+            config, problem = self.try_configuration(self.active, read_network(self.active_network))
             if config is None:
                 self.in_use = False
                 self.state, self.detail = "rolled_back", self.clean("the applied configuration is refused: " + problem)
@@ -576,27 +626,39 @@ class Applier:
             return running
         self.request_id, self.action = request["request_id"], request["action"]
         current = self.config.multiplex_text
+        current_network = read_network(self.active_network) if self.in_use else None
         if self.action == "revert":
             text = read_text(self.previous)
-            if text is None or text == current:
+            network = read_network(self.previous_network)
+            if text is None or (text == current and (network or self.base.network) == self.config.network):
                 self.answer("rejected", "there is no earlier configuration")
                 return running
         else:
-            text = request.get("multiplex")
+            network = current_network
+            if request.get("network") is not None:
+                try:
+                    network = chain_network.parse(request["network"])
+                except chain_network.NetworkError as error:
+                    self.answer("rejected", self.clean(f"network: {error}"))
+                    return running
+            # Only network settings: the multiplex in use stays.
+            text = request.get("multiplex", current if request.get("network") is not None else None)
             if not isinstance(text, str) or not text or len(text.encode("utf-8", "replace")) > MULTIPLEX_MAX:
                 self.answer("rejected", "no multiplex configuration, or one that is too large")
                 return running
         candidate = self.folder / "candidate.conf"
         try:
             replace_file(candidate, text)
-            config, problem = self.try_configuration(candidate)
+            config, problem = self.try_configuration(candidate, network)
             if config is None:
                 self.discard(candidate)
                 self.answer("rejected", problem)
                 return running
             replace_file(self.before, current)
+            keep_network(self.before_network, current_network)
             self.state, self.detail = "applying", ""
             self.save()  # before the file in use changes, so that a stop from here on goes back
+            keep_network(self.active_network, network)
             os.replace(candidate, self.active)
         except (OSError, UnicodeError) as error:
             self.answer("rejected", self.clean(f"cannot write the configuration: {error}"))
@@ -612,6 +674,7 @@ class Applier:
                        for child in running.children)
         if not failed and counting and running.children[0].status["frames"] >= TRIAL_FRAMES:
             self.in_use = True
+            keep_network(self.previous_network, read_network(self.before_network))
             os.replace(self.before, self.previous)
             self.answer("applied")
             return running
@@ -620,9 +683,11 @@ class Applier:
         why = "a program ended" if failed else "the programs did not count frames in time"
         before = read_text(self.before)
         config = self.base
-        if before is not None and before != self.base.multiplex_text:
+        network = read_network(self.before_network)
+        keep_network(self.active_network, network)
+        if before is not None and (before != self.base.multiplex_text or network is not None):
             replace_file(self.active, before)
-            config, problem = self.try_configuration(self.active)
+            config, problem = self.try_configuration(self.active, network)
             config = config or self.base
         self.in_use = config is not self.base
         self.answer("rolled_back", why)

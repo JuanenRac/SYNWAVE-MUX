@@ -29,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
 API = "http://127.0.0.1:8480"
 ETI_PORT = 9101
 COUNT = 10
@@ -118,6 +119,89 @@ def take_eti(seconds: float) -> bytes:
     return bytes(data[:wanted])
 
 
+def check_channel_modes() -> None:
+    """What the real ODR-AudioEnc makes of each channel mode, read from the headers of what it writes: parametric stereo
+    only when it was chosen."""
+    import random
+    import station_model as model
+    import synwave_stations as stations
+
+    noise = random.Random(1)
+    sound = bytes(noise.getrandbits(8) if at % 2 == 0 else noise.getrandbits(4) for at in range(48000 * 4 * 4))
+    mono = stations.downmix(sound)
+    # (codec, mode, bit rate) and what the header says: (SBR, stereo core, PS) for DAB+, the mode bits for Layer II.
+    cases = [("dab+", "stereo", 32, (1, 1, 0)), ("dab+", "stereo", 48, (1, 1, 0)), ("dab+", "stereo", 96, (0, 1, 0)),
+             ("dab+", "mono", 32, (1, 0, 0)), ("dab+", "parametric_stereo", 32, (1, 0, 1)),
+             ("dab", "stereo", 128, 0), ("dab", "joint_stereo", 128, 1), ("dab", "dual_mono", 128, 2), ("dab", "mono", 96, 3)]
+    for codec, mode, bitrate, expected in cases:
+        item = model.station({"name": "Mode", "url": "http://example.org/a", "codec": codec, "channel_mode": mode,
+                              "bitrate_kbps": bitrate}, 1)
+        command = stations.encoder_commands(dict(stations.DEFAULTS), item, Path("."))[0]
+        for option in ("-e", "-p", "-P"):  # to a file and without programme data
+            at = command.index(option)
+            del command[at:at + 2]
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "out.bin"
+            done = subprocess.run(command + ["-o", str(target)], input=mono if mode == "mono" else sound,
+                                  capture_output=True, timeout=60)
+            data = target.read_bytes() if target.is_file() else b""
+        size = bitrate * 15 if codec == "dab+" else bitrate * 3  # a super frame of 120 ms, a frame of 24 ms
+        if len(data) < 4 * size:
+            fail(f"{codec} {mode} {bitrate}: {len(data)} bytes; {done.stderr[-2000:]!r}")
+        last = data[(len(data) // size - 2) * size:][:size]
+        if codec == "dab+":
+            found = ((last[2] >> 5) & 1, (last[2] >> 4) & 1, (last[2] >> 3) & 1)
+        else:
+            found = last[3] >> 6 if last[0] == 0xFF else None
+        if found != expected:
+            fail(f"{codec} {mode} {bitrate} kbit/s: the header says {found}, expected {expected}")
+        print(f"channel mode {codec} {mode} {bitrate} kbit/s: {found}")
+
+
+def check_external_and_network(token: str, folder: Path) -> None:
+    """An encoder of the user over ZeroMQ, a further EDI destination and a change of names without a restart."""
+    receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    receiver.bind(("127.0.0.1", 12000))
+    receiver.settimeout(10)
+    call("PUT", "/network", {"zmq_enabled": True, "watch_multiplex": True, "destinations": [
+        {"id": 1, "kind": "udp", "address": "127.0.0.1", "port": 12000, "enabled": True}]}, token=token)
+    added = call("POST", "/stations", {"name": "External", "external_encoder": "zmq:127.0.0.1:9301", "bitrate_kbps": 64},
+                 token=token)
+    encoder = subprocess.Popen(["odr-audioenc", "-i", "-", "-f", "raw", "-b", "64", "-r", "48000", "-c", "2", "--sbr",
+                                "-o", "tcp://127.0.0.1:9301"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+
+    def feed() -> None:
+        due = time.monotonic()
+        try:
+            while encoder.poll() is None:
+                encoder.stdin.write(bytes(4608))  # 24 ms
+                encoder.stdin.flush()
+                due += 0.024
+                time.sleep(max(0.0, due - time.monotonic()))
+        except OSError:
+            pass
+
+    threading.Thread(target=feed, daemon=True).start()
+    try:
+        report = wait_for(token, lambda r: r["chain"]["state"] == "running" and r["chain"]["frames"] > 300
+                          and station_of(r, added["id"])["mux_input"] == "ok", "the external encoder does not arrive")
+        print(f"external encoder over ZeroMQ: {station_of(report, added['id'])['on_air']}, input ok")
+        if not receiver.recv(65536).startswith(b"AF"):
+            fail("no EDI at the further destination")
+        before = report["chain"]["frames"]
+        call("PUT", "/stations/2", {"label": "Live label"}, token=token)
+        time.sleep(5)
+        after = call("GET", "/status", token=token)["chain"]["frames"]
+        mux = json.loads((folder / "out" / "statistics.json").read_text(encoding="utf-8"))["mux"]
+        if after <= before or mux.get("multiplex_updates", 0) < 1:
+            fail(f"the label was not taken while running: frames {before} then {after}, {mux.get('multiplex_updates')}")
+        print(f"live label change: frames {before} then {after}; further EDI destination received")
+    finally:
+        encoder.kill()
+        encoder.wait(10)
+        receiver.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--muxd", required=True)
@@ -126,6 +210,7 @@ def main() -> None:
     sys.path.insert(0, str(Path(options.tools).resolve()))
     from synwave_tools import decoder
 
+    check_channel_modes()
     folder = Path(tempfile.mkdtemp(prefix="synwave_stations_"))
     for number in range(1, COUNT + 1):
         target = folder / f"tone{number}.mp3"
@@ -269,6 +354,7 @@ def main() -> None:
         wait_for(token, lambda r: all_on_air(r) and r["setup"] == {"name": "Bench", "modified": False},
                  "the saved multiplex did not come back")
         print("ensemble, DAB station, order, save, stop, empty, preview, load and start")
+        check_external_and_network(token, folder)
     finally:
         service.terminate()
         try:

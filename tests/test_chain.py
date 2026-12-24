@@ -178,11 +178,13 @@ class ApplyTest(Bench):
         self.running.apply = self.applier
         self.wait_for(lambda: all(child.status for child in self.running.children), "no status")
 
-    def ask(self, request_id, text=None, action="apply", age=0):
+    def ask(self, request_id, text=None, action="apply", age=0, network=None):
         created = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=age)
         request = {"service": "synwave-apply", "request_id": request_id, "action": action, "created": created.isoformat()}
         if text is not None:
             request["multiplex"] = text
+        if network is not None:
+            request["network"] = network
         (self.folder / "request.json").write_text(json.dumps(request))
         self.running = self.applier.step(self.running)
 
@@ -238,6 +240,43 @@ class ApplyTest(Bench):
         report = self.settle()
         self.assertEqual((report["state"], report["can_revert"], self.label()), ("rolled_back", False, "Test Mux"))
         self.wait_for(lambda: all(child.status for child in self.running.children), "the earlier one did not come back")
+
+    def test_network_settings_are_applied_and_reverted(self):
+        self.start()
+        network = {"zmq_enabled": True, "watch_multiplex": True, "inputs": [{"subchannel": 5, "address": "127.0.0.1", "port": 9205}],
+                   "destinations": [{"id": 1, "kind": "udp", "address": "192.0.2.1", "port": 12000, "enabled": True}]}
+        self.ask("one", network=network)
+        report = self.settle()
+        self.assertEqual((report["state"], report["can_revert"], report["takes_network"]), ("applied", True, True))
+        muxd = (self.folder / "out" / "run" / "muxd.conf").read_text()
+        for line in ("zmq_enabled = on", "watch_multiplex = on", "input.5 = zmq:127.0.0.1:9205",
+                     "destination.1 = udp:192.0.2.1:12000", "destination.1.enabled = on"):
+            self.assertIn(line, muxd)
+        self.assertEqual(self.running.statistics()["network"]["inputs"], network["inputs"])
+        # A multiplex alone keeps the network settings.
+        self.ask("two", MULTIPLEX.replace("Test Mux", "Second"))
+        self.settle()
+        self.assertTrue(self.running.config.network["zmq_enabled"])
+        again = chain.Applier(chain.Config(self.folder / "chain.conf"))
+        self.assertTrue(again.startup().network["zmq_enabled"])
+        self.ask("three", network={})
+        self.settle()
+        self.assertEqual(self.running.config.network["destinations"], [])
+        self.ask("four", action="revert")
+        self.assertEqual((self.settle()["state"], self.running.config.network["zmq_enabled"]), ("applied", True))
+
+    def test_refused_network_settings_change_nothing(self):
+        self.start()
+        first = self.running
+        for ident, network, words in (("a", {"zmq_enabled": "yes"}, "true or false"),
+                                      ("b", {"inputs": [{"subchannel": 5, "address": "127.0.0.1", "port": 9205}]}, "ZeroMQ is off"),
+                                      ("c", {"zmq_enabled": True, "inputs": [{"subchannel": 9, "address": "127.0.0.1", "port": 9205}]},
+                                       "not in the multiplex")):
+            self.ask(ident, network=network)
+            report = self.applier.report()
+            self.assertEqual(report["state"], "rejected", ident)
+            self.assertIn(words, report["detail"])
+        self.assertIs(self.running, first)
 
     def test_old_and_unknown_requests_are_ignored(self):
         self.start()

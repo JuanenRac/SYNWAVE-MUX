@@ -167,6 +167,19 @@ Off unless the settings of the chain name `apply_file`. SYNWAVE-SERVER on the sa
 {"service": "synwave-apply", "request_id": "1", "action": "apply", "created": "2030-01-01T00:00:00Z", "multiplex": "[ensemble]..."}
 ```
 
+An `apply` may also carry `network`, the network settings of the chain as one object; with it `multiplex` may be left out
+(the one in use stays). Without it the network settings in use stay.
+
+```json
+{"network": {"zmq_enabled": true, "watch_multiplex": true,
+             "inputs": [{"subchannel": 1, "address": "127.0.0.1", "port": 9201}],
+             "destinations": [{"id": 1, "kind": "udp", "address": "192.0.2.10", "port": 12000, "pft": true, "fec": 2, "enabled": true}]}}
+```
+
+It takes the place of `mux.zmq_enabled`, `mux.watch_multiplex`, `mux.destination.*` and the `zmq:` sources of the settings
+file as a whole (what it leaves out is off), is checked and tried like a multiplex, and `revert` brings back both. The
+statistics file has `network` with what is in use and `apply.takes_network: true`.
+
 | Step | What happens |
 |---|---|
 | New request | Taken once, and only when `created` is less than a minute from the clock of the service. |
