@@ -19,19 +19,16 @@ from __future__ import annotations
 import base64
 import datetime
 import hmac
-import ipaddress
 import json
 import os
 import queue
 import re
 import shlex
 import signal
-import socket
 import subprocess
 import sys
 import threading
 import time
-import urllib.request
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -41,6 +38,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import station_audio as audio  # noqa: E402
 import station_model as model  # noqa: E402
+import station_net as net  # noqa: E402
+from station_text import dab_label  # noqa: E402
 
 LOGO_MAX = 2 * 1024 * 1024  # bytes of a picture given as logo
 SLIDE_MAX = 50 * 1024  # bytes of a slide of the simple profile
@@ -49,6 +48,9 @@ LISTENERS_MAX = 8
 EVENTS_KEPT = 100
 PREVIEW_S = 60.0  # how long a stream is listened to before it is added
 PAD_BYTES = 58
+SBR_PS_MAX = 48  # up to this bit rate the choice of SBR and parametric stereo is left to the encoder
+STUCK_S = 10.0  # a program that takes no audio for this long is started again
+LOGO_RETRY_S = 300.0
 
 
 class ConfigError(Exception):
@@ -61,8 +63,8 @@ DEFAULTS = {
     "ffmpeg_program": "ffmpeg", "monitor_program": "aplay", "monitor_device": "default", "mux_program": "synwave-muxd",
     "chain_program": "", "encoder_port_base": "9001", "ensemble_id": "E5F0", "ensemble_label": "SYNWAVE TEST",
     "ensemble_short_label": "SYNWAVE", "ecc": "E2", "lto_half_hours": "auto", "eti_tcp_listen": "127.0.0.1:9101",
-    "edi_tcp_listen": "127.0.0.1:9100", "edi_udp": "", "channel": "12B", "retry_s": "10", "probe_s": "30",
-    "stall_s": "8", "dead_air_s": "30",
+    "edi_tcp_listen": "127.0.0.1:9100", "edi_udp": "", "channel": "12B", "retry_s": "2", "retry_max_s": "120",
+    "probe_s": "30", "probe_max_s": "300", "stall_s": "8", "dead_air_s": "30", "private_networks": "",
 }
 
 
@@ -94,7 +96,11 @@ def load_config(path: Path) -> dict:
     host, _, port = values["listen"].rpartition(":")
     if host not in ("127.0.0.1", "::1", "localhost") or not port.isdigit():
         raise ConfigError("listen is a loopback address and a port: the API is for the server of this computer")
-    for key in ("encoder_port_base", "retry_s", "probe_s", "stall_s", "dead_air_s"):
+    try:
+        net.Policy.parse(values["private_networks"])
+    except ValueError as error:
+        raise ConfigError(f"private_networks: addresses or networks such as 192.168.1.0/24 ({error})") from error
+    for key in ("encoder_port_base", "retry_s", "retry_max_s", "probe_s", "probe_max_s", "stall_s", "dead_air_s"):
         if not values[key].isdigit() or int(values[key]) < 1:
             raise ConfigError(f"{key} is a whole number above 0")
     return values
@@ -111,6 +117,7 @@ class Sink:
         self.command, self.cwd = command, cwd
         self.queue: queue.Queue = queue.Queue(maxsize=80)  # two seconds
         self.process = None
+        self.full_since = None  # since when the program has taken nothing
         self.dropped = 0
         self.starts = 0
         self.due = 0.0
@@ -121,6 +128,9 @@ class Sink:
         return self.process is not None and self.process.poll() is None
 
     def supervise(self) -> None:
+        if self.full_since is not None and self.running() and time.monotonic() - self.full_since > STUCK_S:
+            self.process.kill()  # it takes nothing: started again
+            self.full_since = None
         if self.closed or self.running() or time.monotonic() < self.due:
             return
         self.due = time.monotonic() + 3.0
@@ -130,6 +140,7 @@ class Sink:
             self.error = str(error)
             return
         self.error = ""
+        self.full_since = None
         self.starts += 1
         while not self.queue.empty():
             self.queue.get_nowait()
@@ -152,8 +163,11 @@ class Sink:
             return
         try:
             self.queue.put_nowait(chunk)
+            self.full_since = None
         except queue.Full:
             self.dropped += 1
+            if self.full_since is None:
+                self.full_since = time.monotonic()
 
     def close(self) -> None:
         self.closed = True
@@ -197,12 +211,17 @@ def sbr_available(config: dict) -> bool:
     return config["encoder"] == "odr" or (config["encoder"] == "custom" and "{sbr}" in config["encoder_command"])
 
 
+def asks_sbr(item: dict) -> bool:
+    """SBR is asked for only above 48 kbit/s: at or below, asking for it would turn parametric stereo off."""
+    return bool(item["sbr"]) and item["bitrate_kbps"] > SBR_PS_MAX
+
+
 def encoder_commands(config: dict, item: dict, run: Path) -> tuple:
     """(command of the encoder or None, command of the PAD encoder or None) for one station."""
     port = int(config["encoder_port_base"]) + item["id"]
     pad = f"synwave{os.getpid()}s{item['id']}"
     values = {"bitrate": item["bitrate_kbps"], "port": port, "pad_id": pad, "id": item["id"],
-              "dls": str(run / "dls.txt"), "slides": str(run / "slides"), "sbr": int(item["sbr"]), "codec": item["codec"]}
+              "dls": str(run / "dls.txt"), "slides": str(run / "slides"), "sbr": int(asks_sbr(item)), "codec": item["codec"]}
     if config["encoder"] == "none":
         return None, None
     if config["encoder"] == "custom":
@@ -211,7 +230,7 @@ def encoder_commands(config: dict, item: dict, run: Path) -> tuple:
                "-c", "2", "-e", f"tcp://127.0.0.1:{port}", "-p", str(PAD_BYTES), "-P", pad]
     if item["codec"] == "dab":
         encoder.append("--dab")  # MPEG-1 Layer II
-    elif item["sbr"]:
+    elif asks_sbr(item):
         encoder.append("--sbr")  # HE-AAC without parametric stereo; without it ODR-AudioEnc chooses from the bit rate
     padder = [config["padenc_program"], "-o", pad, "-t", str(run / "dls.txt"), "-d", str(run / "slides"), "-s", "10"]
     return encoder, padder
@@ -227,30 +246,19 @@ def picture_kind(data: bytes) -> str:
     return "webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else ""
 
 
-def public_address(url: str) -> bool:
-    """A logo address that a stream names is followed only to the internet, never into this network."""
-    parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        return False
+def public_address(url: str, policy: net.Policy = None) -> bool:
+    """Whether an address may be followed: http or https, to the internet or to a network the operator named."""
     try:
-        found = socket.getaddrinfo(parts.hostname, parts.port or 80, type=socket.SOCK_STREAM)
-    except (OSError, UnicodeError, ValueError):
+        parts = net.split(url)
+        (policy or net.Policy()).resolve(parts.hostname, parts.port or 80)
+    except OSError:
         return False
-    return all(ipaddress.ip_address(entry[4][0].split("%")[0]).is_global for entry in found)
+    return True
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
-def fetch_picture(url: str) -> bytes:
-    if not public_address(url):
-        return b""
+def fetch_picture(url: str, policy: net.Policy = None) -> bytes:
     try:
-        opener = urllib.request.build_opener(_NoRedirect)
-        request = urllib.request.Request(url, headers={"User-Agent": audio.USER_AGENT})
-        with opener.open(request, timeout=10) as response:
+        with net.open_url(url, policy or net.Policy(), {"User-Agent": audio.USER_AGENT}, timeout=10) as response:
             data = response.read(LOGO_MAX + 1)
     except Exception:
         return b""
@@ -261,11 +269,13 @@ def render_slide(ffmpeg: str, source: Path, target: Path) -> bool:
     """A 320x240 JPEG under 50 kB, the slide every receiver with a screen can show."""
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.parent.parent / "slide.jpg"
-    frame = "scale=320:240:force_original_aspect_ratio=decrease,pad=320:240:(ow-iw)/2:(oh-ih)/2:color=white"
+    # Laid on white: the transparent parts of a logo would else come out black, and a dark logo would be lost.
+    frame = ("color=white:s=320x240,format=rgb24[ground];[0:v]scale=320:240:force_original_aspect_ratio=decrease,format=rgba[logo];"
+             "[ground][logo]overlay=(W-w)/2:(H-h)/2:format=rgb,format=yuvj420p")
     for quality in (4, 8, 15, 25):
         try:
             done = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file,pipe",
-                                   "-i", str(source), "-frames:v", "1", "-vf", frame, "-pix_fmt", "yuvj420p",
+                                   "-max_pixels", "16000000", "-i", str(source), "-filter_complex", frame, "-frames:v", "1",
                                    "-q:v", str(quality), str(temporary)], timeout=20, capture_output=True)
         except (OSError, subprocess.SubprocessError):
             return False
@@ -286,9 +296,7 @@ class Channel:
         sources = [(kind, value) for kind, value in (("main", item["url"]), ("backup", item["backup_url"])) if value]
         if item["fallback_file"]:
             sources.append(("file", str(service.data / "media" / item["fallback_file"])))
-        self.selector = audio.Selector(sources, self.decoder, stall_s=float(config["stall_s"]),
-                                       dead_air_s=float(config["dead_air_s"]), retry_s=float(config["retry_s"]),
-                                       probe_s=float(config["probe_s"]))
+        self.selector = service.selector(sources, item["loudness"])
         self.meter = audio.Meter()
         command, padder = encoder_commands(config, item, self.run)
         self.encoder = None if command is None else Sink(command, cwd=str(self.run))
@@ -296,12 +304,10 @@ class Channel:
         self.listeners: list = []
         self.label = None
         self.logo_url = ""
+        self.logo_retry = None  # when to ask again for a logo that did not arrive
         self.on_air = ""
         self.write_label()
         threading.Thread(target=service.slides, args=(item["id"],), daemon=True).start()
-
-    def decoder(self, kind: str, spec: str):
-        return audio.Decoder(spec, kind == "file", self.item["loudness"], self.service.config["ffmpeg_program"]).start()
 
     @property
     def title(self) -> str:
@@ -310,8 +316,8 @@ class Channel:
 
     def write_label(self) -> None:
         """The dynamic label: the title of the stream, else the text of the station, else its name."""
-        label = self.title or self.item["text"] or self.item["name"]
-        label = label.encode("utf-8")[: model.TEXT_MAX].decode("utf-8", "ignore")
+        # A title in a script that the label cannot hold gives way to the text of the station.
+        label = dab_label(self.title) or dab_label(self.item["text"]) or dab_label(self.item["name"]) or self.item["label"]
         if label != self.label:
             temporary = self.run / "dls.tmp"
             temporary.write_text(label + "\n", encoding="utf-8")
@@ -344,14 +350,21 @@ class Channel:
             self.service.event(self.item, self.on_air)
         decoder = self.selector.decoder
         url = decoder.logo_url if decoder is not None else ""
-        if url and url != self.logo_url and self.item["logo_from_stream"]:
-            self.logo_url = url
-            threading.Thread(target=self.service.stream_logo, args=(self.item["id"], url), daemon=True).start()
+        again = self.logo_retry is not None and time.monotonic() >= self.logo_retry
+        if url and (url != self.logo_url or again) and self.item["logo_from_stream"]:
+            self.logo_url, self.logo_retry = url, None
+            threading.Thread(target=self.fetch_logo, args=(url,), daemon=True).start()
+
+    def fetch_logo(self, url: str) -> None:
+        if not self.service.stream_logo(self.item["id"], url):
+            self.logo_retry = time.monotonic() + LOGO_RETRY_S
 
     def alarms(self, mux_state) -> list:
         found = []
         # The source of this moment, as the status reports it; self.on_air is only what was last written in the events.
         on_air = self.selector.on_air
+        if self.selector.blocked and on_air == "silence":
+            found.append({"code": "BLOCKED", "severity": "critical"})
         if on_air == "silence" and (self.selector.failed_round or not self.selector.sources):
             found.append({"code": "SILENCE", "severity": "critical"})
         elif on_air in ("backup", "file"):
@@ -394,12 +407,8 @@ class Preview:
     """A stream listened to and measured without being part of the multiplex, for a short while."""
 
     def __init__(self, service: "Service", item: dict, sources: list):
-        config = service.config
         self.name, self.station, self.url = item["name"], item["id"], item["url"]
-        self.selector = audio.Selector(
-            sources, lambda kind, spec: audio.Decoder(spec, kind == "file", item["loudness"], config["ffmpeg_program"]).start(),
-            stall_s=float(config["stall_s"]), dead_air_s=float(config["dead_air_s"]), retry_s=float(config["retry_s"]),
-            probe_s=float(config["probe_s"]))
+        self.selector = service.selector(sources, item["loudness"])
         self.meter = audio.Meter()
         self.listeners: list = []
         self.ends = time.monotonic() + PREVIEW_S
@@ -449,6 +458,19 @@ class Service:
         self.monitor_id = None
         self.monitor = None
         self.late = 0
+        self.policy = net.Policy.parse(config["private_networks"])
+        self.proxy = net.Proxy(self.policy, lambda message: print(f"synwave-stations: refused: {message}", file=sys.stderr))
+
+    def selector(self, sources: list, loudness: bool) -> audio.Selector:
+        config, opens = self.config, {}
+
+        def decoder(kind: str, spec: str):
+            opens[spec] = opens.get(spec, -1) + 1  # the next address of a playlist at each new try
+            return audio.Decoder(spec, kind == "file", loudness, config["ffmpeg_program"], policy=self.policy,
+                                 proxy=self.proxy.url, entry=opens[spec]).start()
+
+        return audio.Selector(sources, decoder, **{key: float(config[key]) for key in
+                                                   ("stall_s", "dead_air_s", "retry_s", "retry_max_s", "probe_s", "probe_max_s")})
 
     # ------------------------------------------------------------- stations
 
@@ -637,10 +659,11 @@ class Service:
         (self.data / "logos" / f"{ident}.{source}").write_bytes(data)
         self.slides(ident)
 
-    def stream_logo(self, ident: int, url: str) -> None:
-        data = fetch_picture(url)
+    def stream_logo(self, ident: int, url: str) -> bool:
+        data = fetch_picture(url, self.policy)
         if data:
             self.keep_logo(ident, "stream", data)
+        return bool(data)
 
     def upload_logo(self, ident: int, data: bytes) -> None:
         if self.store.find(ident) is None:
@@ -804,7 +827,11 @@ class Service:
             due += audio.FRAME_S
             with self.lock:
                 for ident, channel in self.channels.items():
-                    chunk = channel.tick()
+                    try:
+                        chunk = channel.tick()
+                    except Exception as error:  # one station must not stop the clock of all
+                        print(f"synwave-stations: station {ident}: {error!r}", file=sys.stderr)
+                        continue
                     if ident == self.monitor_id and self.monitor is not None:
                         self.monitor.put(chunk)
                 if self.preview is not None:
@@ -832,6 +859,7 @@ class Service:
                 channel.close()
             self.channels.clear()
         self.stop_chain()
+        self.proxy.close()
 
 
 def api_token(path: Path) -> str:
@@ -1009,7 +1037,10 @@ def main(arguments: list) -> int:
     clock.start()
     try:
         while not service.stopping.wait(0.25):
-            service.housekeeping()
+            try:
+                service.housekeeping()
+            except OSError as error:  # a full disk or the like: tried again in a moment
+                print(f"synwave-stations: {error}", file=sys.stderr)
     finally:
         service.stop()
         server.shutdown()

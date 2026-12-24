@@ -4,21 +4,26 @@
 # GPL-3.0-or-later - see LICENSE
 # =============================================================================
 """The audio of one station: decoding a stream or a file with ffmpeg to 48 kHz stereo, the title and the data the stream
-carries, the choice between main address, backup address, fallback file and silence, and the level meter. The audio only
-goes to the programs of this computer."""
+carries, the choice between main address, backup address, fallback file and silence, the drift of the clock of a live
+stream and the level meter. The audio only goes to the programs of this computer."""
 from __future__ import annotations
 
 import array
+import http.client
 import math
 import operator
+import os
+import random
 import re
 import socket
 import subprocess
 import threading
 import time
-import urllib.request
 from collections import deque
 from urllib.parse import urljoin, urlsplit
+
+import station_net as net
+from station_text import OggTitles, stream_text
 
 RATE = 48000
 FRAME_S = 0.024
@@ -27,7 +32,7 @@ SECOND = RATE * 4
 SILENCE = bytes(CHUNK)
 QUIET_PEAK = 33  # -60 dBFS: below this it counts as dead air
 USER_AGENT = "synwave-stations/1.0"
-REMOTE_PROTOCOLS = "http,https,tcp,tls,crypto,hls"
+REMOTE_PROTOCOLS = "http,https,httpproxy,tcp,tls,crypto,hls,data"
 
 
 def dbfs(value: float) -> float:
@@ -77,21 +82,14 @@ class Meter:
                 "silent": max(max(b[0], b[2]) for b in blocks) < QUIET_PEAK}
 
 
-def stream_text(raw: bytes) -> str:
-    """Titles come as UTF-8 or as ISO Latin 1; control characters become spaces."""
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        text = raw.decode("latin-1")
-    return " ".join("".join(c if c.isprintable() else " " for c in text).split())[:256]
-
-
 def icy_block(block: bytes) -> dict:
     """{"title", "url"} of one metadata block of an Icecast or Shoutcast stream."""
     found = {}
     block = block.rstrip(b"\0")
     for key, name in ((b"StreamTitle='", "title"), (b"StreamUrl='", "url")):
-        match = re.search(key + rb"(.*?)';", block, re.DOTALL)
+        # A title may hold "';" itself: it ends where the next field starts or where the block ends.
+        match = re.search(key + rb"(.*?)';(?=\s*(?:Stream[A-Za-z]*='|$))", block, re.DOTALL) or \
+            re.search(key + rb"(.*?)';", block, re.DOTALL)
         if match:
             found[name] = stream_text(match.group(1))
     return found
@@ -124,26 +122,81 @@ def split_icy(read, interval: int, audio, metadata) -> None:
             return
 
 
-def playlist_entry(text: str, base: str):
-    """The first address of a .pls or .m3u playlist, or None."""
-    for line in text.splitlines():
+def playlist_entries(text: str, base: str) -> list:
+    """The addresses of a .pls or .m3u playlist, in its order; only http and https."""
+    entries: list = []
+    for line in text.lstrip("\ufeff").splitlines():
         line = line.strip()
         if line.lower().startswith("file") and "=" in line:
             line = line.split("=", 1)[1].strip()
         elif not line or line.startswith(("#", "[")) or re.match(r"[A-Za-z]+[0-9]*=", line):
             continue
-        found = urljoin(base, line)
-        if urlsplit(found).scheme in ("http", "https"):
-            return found
-    return None
+        try:
+            found = urljoin(base, line)
+            if urlsplit(found).scheme in ("http", "https"):
+                entries.append(found)
+        except ValueError:
+            continue
+    return entries[:64]
+
+
+def playlist_entry(text: str, base: str):
+    """The first address of a playlist, or None."""
+    return next(iter(playlist_entries(text, base)), None)
+
+
+class Drift:
+    """A live stream runs on the clock of its server. The audio that waits is held near the level it had at the start by
+    leaving out, or saying twice, one sample frame of a 24 ms block (under 0.1 %), at its quietest place."""
+
+    SETTLE = int(10 / FRAME_S)
+    TAU_BLOCKS = 30 / FRAME_S
+    BAND_S = 0.75
+
+    def __init__(self):
+        self.blocks = 0
+        self.level = self.target = 0.0
+        self.dropped = self.added = 0
+
+    def step(self, waiting_s: float) -> int:
+        """-1: take one frame more than a block, 1: one frame less, 0: as it is."""
+        self.blocks += 1
+        if self.blocks <= self.SETTLE:
+            self.level += (waiting_s - self.level) / self.blocks
+            self.target = max(1.0, self.level)
+            return 0
+        self.level += (waiting_s - self.level) / self.TAU_BLOCKS
+        if self.level > self.target + self.BAND_S:
+            self.dropped += 1
+            return -1
+        if self.level < self.target - self.BAND_S:
+            self.added += 1
+            return 1
+        return 0
+
+
+def stretch(piece: bytes, step: int) -> bytes:
+    """`piece` with one stereo sample frame taken out (step -1) or repeated (1) where the sound is quietest."""
+    samples = array.array("h", piece)
+    loudness = list(map(operator.add, map(abs, samples[0::2]), map(abs, samples[1::2])))
+    at = 2 * loudness.index(min(loudness))
+    if step < 0:
+        del samples[at:at + 2]
+    else:
+        samples[at:at] = samples[at:at + 2]
+    return samples.tobytes()
 
 
 class Decoder:
     """One source as PCM: ffmpeg, fed by this process when the stream carries titles. Reading stops while `limit_s`
     seconds wait to be taken, so a file or a segmented stream is read at the pace of the output."""
 
-    def __init__(self, spec: str, is_file: bool, loudness: bool, ffmpeg: str = "ffmpeg", limit_s: float = 30.0):
+    def __init__(self, spec: str, is_file: bool, loudness: bool, ffmpeg: str = "ffmpeg", limit_s: float = 30.0,
+                 policy=None, proxy: str = "", entry: int = 0):
         self.spec, self.is_file, self.loudness, self.ffmpeg = spec, is_file, loudness, ffmpeg
+        self.policy, self.proxy, self.entry = policy or net.Policy(), proxy, entry
+        self.blocked = False  # refused by the policy
+        self.drift = None  # only for a live stream that is read as it comes
         self.limit = int(limit_s * SECOND)
         self.buffer = bytearray()
         self.lock = threading.Condition()
@@ -167,38 +220,45 @@ class Decoder:
             command += ["-stream_loop", "-1", "-protocol_whitelist", "file,pipe"]
         elif not fed:
             command += ["-protocol_whitelist", REMOTE_PROTOCOLS, "-rw_timeout", "15000000"]
+        else:
+            command += ["-protocol_whitelist", "pipe,crypto,data"]
         command += ["-i", source, "-vn", "-sn", "-dn"]
         if self.loudness:  # EBU R 128 towards -23 LUFS, the level of DAB
             command += ["-af", "loudnorm=I=-23:TP=-2:LRA=11"]
         return command + ["-ar", str(RATE), "-ac", "2", "-f", "s16le", "pipe:1"]
 
     def _open(self):
-        """The stream of an address as (address, response); response None when ffmpeg has to read the address itself."""
+        """The stream of an address as (address, response); response None when ffmpeg has to read the address itself.
+        Every address is checked: the one given, those of its redirections and the one taken from a playlist."""
         address = self.spec
         for _ in range(3):
-            if urlsplit(address).path.lower().endswith(".m3u8"):
+            if net.split(address).path.lower().endswith(".m3u8"):
                 return address, None
-            request = urllib.request.Request(address, headers={"Icy-MetaData": "1", "User-Agent": USER_AGENT})
             try:
-                response = urllib.request.urlopen(request, timeout=15)
-            except Exception:  # an old server that answers "ICY 200 OK", or no server: ffmpeg decides
-                return address, None
+                response = net.open_url(address, self.policy, {"Icy-MetaData": "1", "User-Agent": USER_AGENT})
+            except (net.Blocked, net.HttpStatus, ConnectionError, TimeoutError, socket.gaierror):
+                raise
+            except (OSError, http.client.HTTPException, ValueError):
+                return address, None  # an odd server or certificate: ffmpeg decides, through the proxy
+            address = response.url
             kind = (response.headers.get("Content-Type") or "").lower()
-            path = urlsplit(response.geturl()).path.lower()
+            path = urlsplit(address).path.lower()
             if "mpegurl" in kind or "scpls" in kind or path.endswith((".pls", ".m3u")):
                 text = response.read(65536).decode("utf-8", "replace")
                 response.close()
                 if "#EXT-X-" in text:
                     return address, None
-                address = playlist_entry(text, address)
-                if address is None:
-                    return self.spec, None
+                entries = playlist_entries(text, address)
+                if not entries:
+                    raise OSError("the playlist names no address")
+                address = entries[self.entry % len(entries)]
                 continue
             return address, response
-        return address, None
+        raise OSError("playlists inside playlists")
 
     def _feed(self, response, interval: int) -> None:
         sink = self.process.stdin
+        ogg = None
 
         def metadata(block: bytes) -> None:
             found = icy_block(block)
@@ -208,16 +268,27 @@ class Decoder:
             if urlsplit(url).path.lower().endswith((".jpg", ".jpeg", ".png")):
                 self.logo_url = url
 
+        def ogg_title(title: str) -> None:
+            self.title = title
+
+        def audio(piece: bytes) -> None:
+            nonlocal ogg
+            if ogg is None:
+                ogg = OggTitles(ogg_title) if piece.startswith(b"OggS") else False
+            if ogg:
+                ogg.feed(piece)
+            sink.write(piece)
+
         try:
             if interval:
-                split_icy(response.read1, interval, sink.write, metadata)
+                split_icy(response.read1, interval, audio, metadata)
             else:
                 while True:
                     piece = response.read1(4096)
                     if not piece:
                         break
-                    sink.write(piece)
-        except (OSError, ValueError, AttributeError):
+                    audio(piece)
+        except (OSError, ValueError, AttributeError, http.client.HTTPException):
             pass
         finally:
             try:
@@ -225,15 +296,28 @@ class Decoder:
             except OSError:
                 pass
 
+    def _environment(self) -> dict:
+        """ffmpeg takes every address of the internet through the proxy, which applies the same policy."""
+        environment = {key: value for key, value in os.environ.items() if key.lower() not in ("http_proxy", "no_proxy")}
+        if self.proxy:
+            environment["http_proxy"] = self.proxy
+        return environment
+
     def _run(self) -> None:
         try:
-            source, response = (self.spec, None) if self.is_file else self._open()
+            try:
+                source, response = (self.spec, None) if self.is_file else self._open()
+            except net.Blocked:
+                self.blocked = True
+                return
             self.response = response
             if self.stopped:
                 return
+            if response is None and not self.is_file and not self.proxy:
+                return  # never an address of the network without the proxy
             self.process = subprocess.Popen(self._command("pipe:0" if response else source, response is not None),
                                             stdin=subprocess.PIPE if response else subprocess.DEVNULL,
-                                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=self._environment())
             if self.stopped:
                 self.process.kill()
             if response:
@@ -241,6 +325,7 @@ class Decoder:
                                 for key, value in response.headers.items() if key.lower().startswith("icy-")}
                 self.logo_url = self.headers.get("icy-logo", "")
                 interval = self.headers.get("icy-metaint", "")
+                self.drift = Drift()
                 threading.Thread(target=self._feed, args=(response, int(interval) if interval.isdigit() else 0),
                                  daemon=True).start()
             while not self.stopped:
@@ -256,7 +341,7 @@ class Decoder:
                     while len(self.buffer) >= self.limit and not self.stopped:
                         self.lock.wait(0.5)
                         self.last_data = time.monotonic()  # waiting for the output is not a stall
-        except (OSError, ValueError):
+        except (OSError, ValueError, http.client.HTTPException):
             pass
         finally:
             self.ended = True
@@ -273,10 +358,16 @@ class Decoder:
         with self.lock:
             if len(self.buffer) < count:
                 return None
-            piece = bytes(self.buffer[:count])
-            del self.buffer[:count]
+            step = 0
+            if self.drift is not None and count == CHUNK:
+                step = self.drift.step(len(self.buffer) / SECOND)
+                if len(self.buffer) < count - step * 4:
+                    step = 0
+            size = count - step * 4  # one stereo sample frame is 4 bytes
+            piece = bytes(self.buffer[:size])
+            del self.buffer[:size]
             self.lock.notify_all()
-            return piece
+        return stretch(piece, step) if step else piece
 
     def stop(self) -> None:
         self.stopped = True
@@ -298,15 +389,24 @@ class Decoder:
 
 class Selector:
     """Main address, then backup, then fallback file, then silence. While another source than the first plays, the first is
-    tried again beside it and taken back once it sounds."""
+    tried again beside it and taken back once it sounds. A source that keeps failing is asked for less and less often: the
+    wait doubles from `retry_s` up to `retry_max_s` (and from `probe_s` up to `probe_max_s`), and starts again once audio
+    has arrived for ten seconds."""
+
+    STEADY_S = 10.0
 
     def __init__(self, sources: list, factory, clock=time.monotonic, prebuffer_s: float = 2.0, connect_s: float = 20.0,
-                 stall_s: float = 8.0, dead_air_s: float = 30.0, retry_s: float = 10.0, probe_s: float = 30.0):
+                 stall_s: float = 8.0, dead_air_s: float = 30.0, retry_s: float = 2.0, probe_s: float = 30.0,
+                 retry_max_s: float = 120.0, probe_max_s: float = 300.0, jitter=lambda: random.uniform(0.85, 1.15)):
         self.sources = sources  # [(kind "main" | "backup" | "file", address or path)]
         self.factory, self.clock = factory, clock
         self.prebuffer = int(prebuffer_s * SECOND)
         self.connect_s, self.stall_s, self.dead_air_s = connect_s, stall_s, dead_air_s
         self.retry_s, self.probe_s = retry_s, probe_s
+        self.retry_max_s, self.probe_max_s, self.jitter = retry_max_s, probe_max_s, jitter
+        self.rounds = self.probes = 0  # failures in a row, of every source and of the first one
+        self.good_s = 0.0
+        self.blocked = False  # the last source that failed was refused by the policy
         self.index = 0
         self.decoder = self.probe = None
         self.playing = False
@@ -333,10 +433,14 @@ class Selector:
     def _use(self, index: int) -> None:
         self.index, self.decoder = index, self._open(index)
         self.playing = self.got_audio = False
-        self.quiet_s = 0.0
-        self.probe_at = self.clock() + self.probe_s
+        self.quiet_s = self.good_s = 0.0
+        self.probe_at = self.clock() + self._wait(self.probe_s, self.probe_max_s, self.probes)
+
+    def _wait(self, first: float, most: float, failures: int) -> float:
+        return min(max(first, most), first * 2 ** min(failures, 16)) * self.jitter()
 
     def _fail(self, now: float) -> None:
+        self.blocked = getattr(self.decoder, "blocked", False)
         self.decoder.stop()
         self.decoder = None
         self.switches += 1
@@ -346,7 +450,9 @@ class Selector:
         if self.index + 1 < len(self.sources):
             self._use(self.index + 1)
         else:
-            self.index, self.retry_at, self.failed_round = 0, now + self.retry_s, True
+            self.index, self.retry_at = 0, now + self._wait(self.retry_s, self.retry_max_s, self.rounds)
+            self.rounds += 1
+            self.failed_round = True
 
     def frame(self) -> bytes:
         """The next 24 ms."""
@@ -371,7 +477,12 @@ class Selector:
             if (decoder.ended and decoder.buffered() < CHUNK) or (silent_for > limit and decoder.buffered() < CHUNK):
                 self._fail(now)
             return SILENCE
-        self.got_audio, self.failed_round = True, False
+        self.got_audio, self.failed_round, self.blocked = True, False, False
+        self.good_s += FRAME_S
+        if self.good_s >= self.STEADY_S:
+            self.rounds = 0
+            if self.index == 0:
+                self.probes = 0
         samples = array.array("h", chunk)
         if max(max(samples), -min(samples)) < QUIET_PEAK:
             self.quiet_s += FRAME_S
@@ -390,10 +501,12 @@ class Selector:
             self.decoder.stop()
             self.decoder, self.probe, self.index = self.probe, None, 0
             self.playing, self.got_audio, self.quiet_s = True, True, 0.0
+            self.good_s = 0.0
             self.switches += 1
         elif self.probe.ended or now - self.probe.started > max(self.connect_s, self.probe_s):
             self.probe.stop()
-            self.probe, self.probe_at = None, now + self.probe_s
+            self.probes += 1
+            self.probe, self.probe_at = None, now + self._wait(self.probe_s, self.probe_max_s, self.probes)
 
     def stop(self) -> None:
         for decoder in (self.decoder, self.probe):

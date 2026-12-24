@@ -1,0 +1,60 @@
+# =============================================================================
+# SYNWAVE - DAB+ streaming stations, long run with faults
+# Copyright (C) 2026 JuanenRac (Electro Hobby 3D) <electrohobby3d@gmail.com>
+# GPL-3.0-or-later - see LICENSE
+# =============================================================================
+# Debian trixie on arm64, the system and architecture of the CM5: ten stations with sources that fail now and then, through
+# the installer and the real programs; CPU and memory are measured. A short run on a pull request that touches the stations,
+# as long as asked for by hand. No radio.
+
+name: Soak
+
+on:
+  pull_request:
+    paths:
+      - "tools/station*.py"
+      - "tools/synwave_stations.py"
+      - "tests/soak_stations.py"
+      - ".github/workflows/soak.yml"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "Minutes of the run"
+        default: "60"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: soak-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  soak:
+    name: Ten stations with faults (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 340
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install and run in Debian trixie
+        env:
+          MINUTES: ${{ inputs.minutes || '12' }}
+        run: |
+          [[ "$MINUTES" =~ ^[0-9]{1,3}$ ]] || { echo "minutes: a number up to 300"; exit 1; }
+          [ "$MINUTES" -le 300 ] || { echo "minutes: at most 300"; exit 1; }
+          docker run --rm -e MINUTES -e SOAK_REPORT=/work/soak.txt -v "$PWD:/work" -w /work debian:trixie bash -c '
+            set -e
+            sh tools/install_stations.sh --no-service
+            apt-get install -y --no-install-recommends openssl
+            python3 -B tests/soak_stations.py --muxd /opt/synwave/dab/synwave-muxd --minutes "$MINUTES"
+          '
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f soak.txt ]; then { echo '```'; cat soak.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; fi

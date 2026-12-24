@@ -149,7 +149,8 @@ def main() -> None:
     (folder / "seed.json").write_text(json.dumps({"stations": entries}), encoding="utf-8")
     (folder / "stations.conf").write_text(
         f"data_dir = out\nseed_file = seed.json\nmux_program = {Path(options.muxd).resolve()}\n"
-        f"monitor_program = {player}\nstall_s = 4\nretry_s = 3\nprobe_s = 5\n", encoding="utf-8")
+        f"monitor_program = {player}\nstall_s = 4\nretry_s = 3\nretry_max_s = 10\nprobe_s = 5\nprobe_max_s = 10\n"
+        "private_networks = 127.0.0.1\n", encoding="utf-8")
     service = subprocess.Popen([sys.executable, str(ROOT / "tools" / "synwave_stations.py"), "--config",
                                 str(folder / "stations.conf")])
     try:
