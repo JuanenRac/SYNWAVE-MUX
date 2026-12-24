@@ -1,0 +1,26 @@
+# systemd unit for the DAB chain (synwave-muxd and synwave-encoderd under synwave_chain.py). Adjust the paths.
+# In /etc/synwave/chain.conf set data_dir = /var/lib/synwave-chain and the full paths of the two programs.
+# Use it instead of synwave-muxd.service, not beside it.
+[Unit]
+Description=SYNWAVE DAB chain (encoder and multiplexer)
+After=network-online.target time-sync.target
+Wants=network-online.target
+Conflicts=synwave-muxd.service
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 /opt/synwave/bin/synwave_chain.py --config /etc/synwave/chain.conf
+Restart=always
+RestartSec=2
+WatchdogSec=30
+TimeoutStopSec=20
+DynamicUser=yes
+StateDirectory=synwave-chain
+# Lets a program on the same computer read the statistics file.
+StateDirectoryMode=0755
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
