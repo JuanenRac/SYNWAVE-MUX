@@ -6,6 +6,7 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- README (eight languages) and architecture page: the EDI forwarder, the unequal protection and set B and the FM signal engine under what is here today.
 - Inputs of the FM signal engine: RTP streams with L16 or L24 audio (`rtp.hpp`), a primary and a backup, each following the clock of its sender; detectors of silence, frozen audio and opposite phase (`detectors.hpp`); the choice of the source with cross fades and operator orders, an emergency file and a notice held in memory, and the end of the block chain when there is nothing left to play (`input_bank.hpp`). `synwave-signal-fm --scenario` runs it with two simulated input modules; see `docs/RUNNING.md` and `docs/examples/signal_fm_scenario.conf`. The UDP port of an RTP input is off by default. Simulation and loopback only; nothing is transmitted.
 - RTP input: the size of one audio frame is computed in the width of the packet length it is compared with.
 - Shared FM area: the offset of the samples inside a slot is a named byte count.

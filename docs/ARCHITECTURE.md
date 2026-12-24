@@ -18,8 +18,6 @@ FM only, one carrier, no power amplifier. SYNWAVE-MUX builds the FM composite (M
 
 `synwave-signal-fm` turns a WAV file into blocks of 5 ms of FM composite: an asynchronous resampler that follows the clock of the source, pre-emphasis, a 15 kHz limit, the pilot and RDS. The blocks cross a shared memory area to a **simulated** FPGA on a virtual clock and end in a file marked as simulated. The multiband processor of SYNWAVE-ENCODER is not connected. Nothing is transmitted; see `docs/RUNNING.md`.
 
-The engine can also take its audio from a bank of inputs (`input_bank.hpp`): a primary and a backup RTP stream, each with its own resampler, loop and detectors, an emergency file and a notice in memory. The change of source on a fault is made in the engine. With `--scenario` the two streams come from **simulated** input modules (`sim_input_module.hpp`).
-
 ## EDI input
 
 `include/synwave/edi.hpp` is the model of a DAB+ multiplex arriving as EDI from an external encoder or multiplexer, so that SYNWAVE can transmit and monitor a multiplex whose audio was coded elsewhere. The reader is strict: a frame that is not exactly what the settings allow is rejected with a named reason (`Error`), and nothing is repaired.
@@ -70,8 +68,12 @@ Limits: no transmitter identification (TII), no time stamps for single-frequency
 
 `synwave-ediforward` (`include/synwave/edi_forward.hpp`) takes an EDI stream from UDP or TCP and sends the same AF packets on over UDP, with or without PFT, and over TCP. Every output is off until the settings turn it on (see `docs/RUNNING.md`).
 
+## FM engine inputs
+
+The engine can also take its audio from a bank of inputs (`input_bank.hpp`): a primary and a backup RTP stream, each with its own resampler, loop and detectors, an emergency file and a notice in memory. The change of source on a fault is made in the engine. With `--scenario` the two streams come from **simulated** input modules (`sim_input_module.hpp`).
+
 ## Today
 
-A check of the planned frequency against the FM and DAB target bands, the FM composite model and the basic RDS generator, the EDI input reader, the DAB FIC generator, a multiplexer with ETI and EDI output, the PFT layer, the configuration text of the multiplex and a reference model of the channel coding and OFDM, in C++, with host tests. A service connects the multiplexer to sources by file or network, with time stamps and optional service information. The multiplexer has no packet data and no linking. Nothing has been exchanged with other equipment. EDI can also go over two network paths, joined at the input, with loss statistics and fault injection for the tests; tried on the host and over the loopback address only. A single frequency network and the loss of the time reference are simulated too, on a host only; nothing is emitted.
+A check of the planned frequency against the FM and DAB target bands, the FM composite model and the basic RDS generator, the EDI input reader, the DAB FIC generator, a multiplexer with ETI and EDI output, the PFT layer, the configuration text of the multiplex and a reference model of the channel coding and OFDM, in C++, with host tests. A service connects the multiplexer to sources by file or network, with time stamps and optional service information. The multiplexer has no packet data and no linking. Nothing has been exchanged with other equipment. EDI can also go over two network paths, joined at the input, with loss statistics and fault injection for the tests; tried on the host and over the loopback address only. A single frequency network and the loss of the time reference are simulated too, on a host only; nothing is emitted. DAB services can also use unequal error protection or set B of equal error protection. A forwarder (`synwave-ediforward`) sends a received EDI stream on over UDP and TCP, and an FM signal engine writes blocks of composite for a simulated FPGA. Every network output is off by default.
 
 ![Architecture](../images/architecture.svg)

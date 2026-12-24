@@ -45,7 +45,7 @@ GPL-3.0-or-later - see LICENSE
 | Stack | C++20 |
 | Target | Linux on the compute module |
 | License | GPL-3.0-or-later |
-| Tests | 22 (`ctest`) |
+| Tests | 30 (`ctest`) |
 
 ## 📡 What it is
 
@@ -69,6 +69,10 @@ FM only, one carrier, no power amplifier. SYNWAVE-MUX builds the FM composite (M
 
 `MpxEncoder` makes one composite sample per left/right sample pair: the mono sum, the 38 kHz difference signal, the 19 kHz pilot (about 9 %) and RDS on 57 kHz (three times the pilot, so locked to it). A composite sample of 1.0 stands for the reference deviation (75 kHz at most). `rds.hpp` holds the RDS block coding, the group scheduler and a decoder used by the tests. All settings come from a configuration text, see `docs/examples/mux.conf`.
 
+### FM signal engine
+
+`synwave-signal-fm` turns a WAV file into blocks of 5 ms of FM composite: an asynchronous resampler that follows the clock of the source, pre-emphasis, a 15 kHz limit, the pilot and RDS. The blocks cross a shared memory area to a **simulated** FPGA on a virtual clock and end in a file marked as simulated. The multiband processor of SYNWAVE-ENCODER is not connected. Nothing is transmitted; see `docs/RUNNING.md`.
+
 ### EDI input
 
 `include/synwave/edi.hpp` is the model of a DAB+ multiplex arriving as EDI from an external encoder or multiplexer, so that SYNWAVE can transmit and monitor a multiplex whose audio was coded elsewhere. The reader is strict: a frame that is not exactly what the settings allow is rejected with a named reason (`Error`), and nothing is repaired.
@@ -83,7 +87,7 @@ The DETI item follows ETSI TS 102 693 (figure 6): flags and frame count (FCTH mo
 
 ### Fast Information Channel
 
-`include/synwave/fic.hpp` makes the FIC of a DAB ensemble in transmission mode I from a list of sub-channels and services (ETSI EN 300 401): 30 bytes of FIGs and a CRC in each FIB, three FIBs for each 24 ms. `Carousel::next` gives the 96 bytes of the next CIF: FIG 0/0 first in every fourth one, the whole of FIG 0/1 and FIG 0/2 in every 96 ms, and the labels (FIG 1/0 and FIG 1/1) in the room that is left, each at least once a second. Audio in stream mode with equal error protection, profile A, and 16-bit service identifiers only: no packet data and no linking. Date and time, country, language, programme type, announcements and slideshow signalling are optional (see `docs/RUNNING.md`). It makes bytes on a host.
+`include/synwave/fic.hpp` makes the FIC of a DAB ensemble in transmission mode I from a list of sub-channels and services (ETSI EN 300 401): 30 bytes of FIGs and a CRC in each FIB, three FIBs for each 24 ms. `Carousel::next` gives the 96 bytes of the next CIF: FIG 0/0 first in every fourth one, the whole of FIG 0/1 and FIG 0/2 in every 96 ms, and the labels (FIG 1/0 and FIG 1/1) in the room that is left, each at least once a second. Audio in stream mode only, with equal error protection of sets A and B or, for DAB audio, unequal error protection (`include/synwave/uep.hpp`, tables 8 and 15), and 16-bit service identifiers: no packet data and no linking. Date and time, country, language, programme type, announcements and slideshow signalling are optional (see `docs/RUNNING.md`). It makes bytes on a host.
 
 ### Multiplex, ETI and EDI output
 
@@ -99,7 +103,7 @@ The DETI item follows ETSI TS 102 693 (figure 6): flags and frame count (FCTH mo
 
 ## 🔧 What is here today
 
-A check of the planned frequency against the FM and DAB target bands, the FM composite model and the basic RDS generator, the EDI input reader, the DAB FIC generator, a multiplexer with ETI and EDI output, the PFT layer, the configuration text of the multiplex and a reference model of the channel coding and OFDM, in C++, with host tests. A service connects the multiplexer to sources by file or network, with time stamps and optional service information. The multiplexer has no packet data and no linking. Nothing has been exchanged with other equipment. EDI can also go over two network paths, joined at the input, with loss statistics and fault injection for the tests; tried on the host and over the loopback address only. A single frequency network and the loss of the time reference are simulated too, on a host only; nothing is emitted.
+A check of the planned frequency against the FM and DAB target bands, the FM composite model and the basic RDS generator, the EDI input reader, the DAB FIC generator, a multiplexer with ETI and EDI output, the PFT layer, the configuration text of the multiplex and a reference model of the channel coding and OFDM, in C++, with host tests. A service connects the multiplexer to sources by file or network, with time stamps and optional service information. The multiplexer has no packet data and no linking. Nothing has been exchanged with other equipment. EDI can also go over two network paths, joined at the input, with loss statistics and fault injection for the tests; tried on the host and over the loopback address only. A single frequency network and the loss of the time reference are simulated too, on a host only; nothing is emitted. DAB services can also use unequal error protection or set B of equal error protection. A forwarder (`synwave-ediforward`) sends a received EDI stream on over UDP and TCP, and an FM signal engine writes blocks of composite for a simulated FPGA. Every network output is off by default.
 
 ## 📊 Project status
 
