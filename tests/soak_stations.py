@@ -355,7 +355,20 @@ def main() -> None:
                 state = " ".join(f"{i['id']}:{i['on_air'][0]}" for i in report["stations"])
                 print(f"t={samples[-1]['t']:6.0f}s  {state}  rss={samples[-1]['rss'] / 1e6:.0f} MB  "
                       f"processes={len(tree)}", flush=True)
-        final = call("GET", "/status", token=token)
+        # Every station has to sound on its main address again; the Ogg sources end after each file, so each one is given
+        # some seconds in which to be seen sounding.
+        final: dict = {}
+        away = dict.fromkeys(urls, None)
+        until = time.monotonic() + 60
+        while away and time.monotonic() < until:
+            final = call("GET", "/status", token=token)
+            for item in final["stations"]:
+                if (item["on_air"] == "main" and item["mux_input"] == "ok" and item["levels"]
+                        and item["levels"]["peak_l"] > -40):
+                    away.pop(item["id"], None)
+                elif item["id"] in away:
+                    away[item["id"]] = (item["on_air"], item["mux_input"], item["levels"], item["alarms"])
+            time.sleep(1)
         slide = folder / "out" / "run" / "station_1" / "slides" / "logo.jpg"
         if not slide.is_file() or slide.stat().st_size > 50 * 1024:
             fail("the slide of the logo is missing or too large")
@@ -403,9 +416,8 @@ def main() -> None:
     if os.environ.get("SOAK_REPORT"):
         Path(os.environ["SOAK_REPORT"]).write_text(report_text + "\n", encoding="utf-8")
 
-    for item in final["stations"]:
-        if item["on_air"] != "main" or item["mux_input"] != "ok" or not item["levels"] or item["levels"]["peak_l"] < -40:
-            fail(f"station {item['id']} is not back: {item['on_air']}, {item['mux_input']}, {item['levels']}, {item['alarms']}")
+    if away:
+        fail(f"stations are not back: {away}")
     if SECRET:
         fail(f"the internal address was asked: {SECRET[:5]}")
     if "refused" not in messages:
