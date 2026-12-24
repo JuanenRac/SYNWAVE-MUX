@@ -26,6 +26,10 @@ int main() {
     dab::LogicalFrame back;
     CHECK(dab::read_eti_ni(eti, back));
     CHECK(back.has_time && back.tsta == frame.tsta);
+    // TIST on the wire (table C.2): FF, then the time stamp. 8 192 000 is 0x7D0000.
+    const std::size_t tist = 8 + 4 + 4 + 96 + 192 + 4;
+    CHECK((std::vector<std::uint8_t>(eti.begin() + tist, eti.begin() + tist + 4) ==
+           std::vector<std::uint8_t>{0xFF, 0x7D, 0x00, 0x00}));
 
     const std::vector<std::uint8_t> af = edi::write_af(frame, 3);
     edi::EdiConfig reader;
