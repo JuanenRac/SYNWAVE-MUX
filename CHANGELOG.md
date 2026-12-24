@@ -6,6 +6,7 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- DAB chain service: with `apply_file` (off by default) it takes a new multiplex configuration from another program of the computer, checks it, starts the programs again with it and brings back the one before when they do not run or on request. A refused configuration restarts nothing and the multiplex file of the operator is never written. Simulation only; not tried on a CM5.
 - EDI input: frames with the STI-D profile (`DSTI`, ETSI TS 102 693), which an audio encoder sends to a multiplexer, are read by the network inputs of `synwave-muxd`; `allow_sti` (off by default) does the same for the reader.
 - DAB chain service: `source.N = tcp:ADDRESS:PORT` or `udp:ADDRESS:PORT` takes the sub-channel from an external encoder over EDI. The end-to-end test runs both ways of an external encoder (EDI and super frames on standard output) with a stand-in that codes no audio; no real encoder has been tried, and no audio codec is included.
 

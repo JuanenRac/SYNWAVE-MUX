@@ -9,14 +9,18 @@
     python3 synwave_chain.py --config chain.conf [--check]
 
 It writes the settings of both programs from one file and the multiplex configuration, starts them, starts again any that
-ends or stops counting frames, and writes what they report to one statistics file. It needs Python 3.9 or later and nothing
-else. No audio is coded here, nothing is transmitted and no device is driven. See docs/RUNNING.md.
+ends or stops counting frames, and writes what they report to one statistics file. With apply_file set (off by default) it
+also takes a new multiplex configuration from that file: it is checked first, the programs are started again with it, and
+the one before comes back when they do not run. It needs Python 3.9 or later and nothing else. No audio is coded here,
+nothing is transmitted and no device is driven. See docs/RUNNING.md.
 """
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -25,7 +29,7 @@ import tempfile
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = "1.0"
+SCHEMA_VERSION = "1.1"
 STATUS_MS = 500  # how often the programs write their state
 STABLE_S = 60.0  # running this long, the next restart waits the first delay again
 STOP_WAIT_S = 5.0
@@ -33,6 +37,11 @@ STOP_WAIT_S = 5.0
 # Keys of synwave-muxd that this service writes itself, or that would end a service that has to keep running.
 MANAGED_MUX_KEYS = ("multiplex_file", "status_file", "status_interval_ms", "pace", "max_frames", "start_time")
 OUTPUT_FILE_KEYS = ("eti_file", "edi_file", "iq_file")
+APPLY_REQUEST_MAX = 192 * 1024  # bytes of the request file
+MULTIPLEX_MAX = 64 * 1024  # bytes of a multiplex configuration sent to be applied
+REQUEST_MAX_AGE_S = 60.0  # an older request is not acted on: whoever sent it stopped waiting
+TRIAL_FRAMES = 50  # logical frames the multiplexer has to make with a new configuration (1.2 s of signal)
+DETAIL_MAX = 200
 # Sources that are an EDI input of synwave-muxd, fed by an encoder that this service does not start.
 NETWORK_SOURCES = ("tcp", "udp")
 
@@ -95,17 +104,20 @@ def multiplex_sub_channels(text: str) -> dict:
 
 
 class Config:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, multiplex_override: Path = None):
         self.folder = path.resolve().parent
+        self.path = path
         self.multiplex_file = None
+        self.apply_file = None  # off: nothing but the multiplex file of the operator is used
         self.encoder_program = "synwave-encoderd"
         self.mux_program = "synwave-muxd"
         data_dir = "."
         statistics = "statistics.json"
         self.numbers = {"statistics_interval_ms": 1000, "restart_delay_ms": 1000, "restart_max_delay_ms": 60000,
-                        "stall_timeout_ms": 10000, "encoder_port_base": 9001}
+                        "stall_timeout_ms": 10000, "encoder_port_base": 9001, "apply_trial_ms": 10000}
         limits = {"statistics_interval_ms": (100, 60000), "restart_delay_ms": (100, 600000),
-                  "restart_max_delay_ms": (100, 600000), "stall_timeout_ms": (1000, 600000), "encoder_port_base": (1024, 65472)}
+                  "restart_max_delay_ms": (100, 600000), "stall_timeout_ms": (1000, 600000), "encoder_port_base": (1024, 65472),
+                  "apply_trial_ms": (1000, 60000)}
         self.sources: dict = {}  # sub-channel: (kind, path or None)
         self.pad_files: dict = {}
         self.slides_dirs: dict = {}
@@ -129,6 +141,8 @@ class Config:
                 data_dir = value
             elif key == "statistics_file" and value:
                 statistics = value
+            elif key == "apply_file":
+                self.apply_file = self.input_path(value) if value else None
             elif key in self.numbers:
                 low, high = limits[key]
                 if not value.isdigit() or not low <= int(value) <= high:
@@ -150,6 +164,9 @@ class Config:
                 raise ConfigError(where + "unknown key or empty value: " + key)
         if self.multiplex_file is None:
             raise ConfigError("multiplex_file is missing")
+        self.operator_file = self.multiplex_file
+        if multiplex_override is not None:
+            self.multiplex_file = multiplex_override.resolve()
         self.data_dir = (self.folder / data_dir).resolve()
         self.statistics_file = (self.data_dir / statistics).resolve()
         for key, value in self.mux_settings.items():
@@ -180,6 +197,7 @@ class Config:
             text = self.multiplex_file.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as error:
             raise ConfigError(f"cannot read {self.multiplex_file}: {error}") from error
+        self.multiplex_text = text
         self.sub_channels = multiplex_sub_channels(text)
         self.ensemble = multiplex_ensemble(text)
         for ident in sorted(set(self.sources) | set(self.pad_files) | set(self.slides_dirs)):
@@ -364,6 +382,7 @@ class Chain:
                                numbers["stall_timeout_ms"] / 1000.0)
                          for name, program, settings, status in write_settings(config, config.data_dir / "run")]
         self.began = time.monotonic()
+        self.apply = None  # the Applier of apply_file, when there is one
 
     def supervise(self) -> None:
         for child in self.children:  # the multiplexer first, so that it listens when the encoders connect
@@ -378,7 +397,8 @@ class Chain:
             if not healthy and now - self.began < 3:
                 state = "starting"
         encoders = [{"subchannel": int(child.name.split("-")[1]), "status": child.status} for child in self.children[1:]]
-        return {"schema_version": SCHEMA_VERSION, "service": "synwave-chain",
+        return {**({} if self.apply is None else {"apply": self.apply.report()}),
+                "schema_version": SCHEMA_VERSION, "service": "synwave-chain",
                 # Software on a computer: nothing is on air and no figure here comes from radio hardware.
                 "origin": "SIMULATED",
                 "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds"),
@@ -416,6 +436,201 @@ class Chain:
             child.process = None
 
 
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def replace_file(target: Path, text: str) -> None:
+    """Writes a file that is read either whole, old or new."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(target.name + ".tmp")
+    temporary.write_bytes(text.encode("utf-8"))
+    os.replace(temporary, target)
+
+
+def read_text(path: Path):
+    try:
+        return path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def read_request(path: Path):
+    """The request in apply_file, or None when there is none that can be understood."""
+    try:
+        with open(path, "rb") as source:
+            raw = source.read(APPLY_REQUEST_MAX + 1)
+        value = json.loads(raw.decode("utf-8")) if len(raw) <= APPLY_REQUEST_MAX else None
+        if not isinstance(value, dict) or value.get("service") != "synwave-apply" or value.get("action") not in ("apply", "revert"):
+            return None
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", str(value.get("request_id", ""))):
+            return None
+        written = datetime.datetime.fromisoformat(str(value.get("created", "")).replace("Z", "+00:00"))
+        value["age_s"] = (datetime.datetime.now(datetime.timezone.utc) - written).total_seconds()
+        return value
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
+
+
+class Applier:
+    """A new multiplex configuration, taken from apply_file and tried before it is kept.
+
+    The file of the operator is never written. What is applied lives in data_dir/applied and is used while the file of the
+    operator stays as it was; a change of that file by hand takes its place.
+    """
+
+    def __init__(self, config: Config):
+        self.base = config  # the settings with the multiplex of the operator
+        self.folder = config.data_dir / "applied"
+        self.active = self.folder / "active.conf"
+        self.previous = self.folder / "previous.conf"
+        self.before = self.folder / "before.conf"  # what runs again when a trial fails
+        self.state_file = self.folder / "state.json"
+        saved = read_status(self.state_file) or {}
+        self.request_id = saved.get("request_id")
+        self.action = saved.get("action")
+        self.state = saved.get("state", "idle")
+        self.detail = saved.get("detail", "")
+        self.in_use = saved.get("in_use") is True and saved.get("operator_sha256") == digest(config.multiplex_text)
+        if saved.get("operator_sha256") not in (None, digest(config.multiplex_text)):
+            # The operator changed the file by hand: there is nothing to go back to.
+            self.in_use = False
+            self.discard(self.previous)
+        self.config = config
+        self.deadline = None
+
+    @staticmethod
+    def discard(path: Path) -> None:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+    def clean(self, message: str) -> str:
+        message = message.replace(str(self.folder) + os.sep, "").replace(str(self.base.data_dir) + os.sep, "")
+        return "".join(letter if letter.isprintable() else " " for letter in message)[:DETAIL_MAX]
+
+    def save(self) -> None:
+        document = {"request_id": self.request_id, "action": self.action, "state": self.state, "detail": self.detail,
+                    "in_use": self.in_use, "operator_sha256": digest(self.base.multiplex_text)}
+        try:
+            replace_file(self.state_file, json.dumps(document) + "\n")
+        except OSError as error:
+            print(f"synwave-chain: cannot write {self.state_file}: {error}", file=sys.stderr)
+
+    def report(self) -> dict:
+        current = self.config.multiplex_text
+        previous = read_text(self.previous)
+        return {"request_id": self.request_id, "action": self.action, "state": self.state, "detail": self.detail,
+                "revision": digest(current),
+                "can_revert": self.state != "applying" and previous is not None and previous != current}
+
+    def try_configuration(self, path: Path):
+        """(configuration, "") when both programs accept the multiplex in `path`, else (None, why not)."""
+        try:
+            config = Config(self.base.path, multiplex_override=path)
+            problem = check(config)
+        except ConfigError as error:
+            config, problem = None, str(error)
+        return (None, self.clean(problem)) if problem else (config, "")
+
+    def startup(self) -> Config:
+        """The configuration to start with."""
+        if self.state == "applying":  # the service stopped during a trial: what ran before comes back
+            before = read_text(self.before)
+            if before is not None:
+                replace_file(self.active, before)
+                self.in_use = True
+            self.state, self.detail = "rolled_back", "the service stopped during the trial"
+        if self.in_use:
+            config, problem = self.try_configuration(self.active)
+            if config is None:
+                self.in_use = False
+                self.state, self.detail = "rolled_back", self.clean("the applied configuration is refused: " + problem)
+            else:
+                self.config = config
+        self.save()
+        return self.config
+
+    def answer(self, state: str, detail: str = "") -> None:
+        self.state, self.detail = state, detail
+        self.save()
+
+    def restart(self, running: Chain, config: Config) -> Chain:
+        running.stop()
+        self.config = config
+        chain = Chain(config)
+        chain.apply = self
+        chain.supervise()
+        return chain
+
+    def take(self, running: Chain) -> Chain:
+        """Acts on a new request; the chain to supervise from now on."""
+        request = read_request(self.base.apply_file)
+        if request is None or request["request_id"] == self.request_id or abs(request["age_s"]) > REQUEST_MAX_AGE_S:
+            return running
+        self.request_id, self.action = request["request_id"], request["action"]
+        current = self.config.multiplex_text
+        if self.action == "revert":
+            text = read_text(self.previous)
+            if text is None or text == current:
+                self.answer("rejected", "there is no earlier configuration")
+                return running
+        else:
+            text = request.get("multiplex")
+            if not isinstance(text, str) or not text or len(text.encode("utf-8", "replace")) > MULTIPLEX_MAX:
+                self.answer("rejected", "no multiplex configuration, or one that is too large")
+                return running
+        candidate = self.folder / "candidate.conf"
+        try:
+            replace_file(candidate, text)
+            config, problem = self.try_configuration(candidate)
+            if config is None:
+                self.discard(candidate)
+                self.answer("rejected", problem)
+                return running
+            replace_file(self.before, current)
+            self.state, self.detail = "applying", ""
+            self.save()  # before the file in use changes, so that a stop from here on goes back
+            os.replace(candidate, self.active)
+        except (OSError, UnicodeError) as error:
+            self.answer("rejected", self.clean(f"cannot write the configuration: {error}"))
+            return running
+        config.multiplex_file = self.active.resolve()
+        self.deadline = time.monotonic() + self.base.numbers["apply_trial_ms"] / 1000.0
+        return self.restart(running, config)
+
+    def judge(self, running: Chain) -> Chain:
+        """Keeps the configuration under trial once the programs run with it, or brings back the one before."""
+        failed = any(child.starts > 1 or (child.starts == 1 and child.process is None) for child in running.children)
+        counting = all(child.status is not None and isinstance(child.status.get("frames"), int) and child.status["frames"] > 0
+                       for child in running.children)
+        if not failed and counting and running.children[0].status["frames"] >= TRIAL_FRAMES:
+            self.in_use = True
+            os.replace(self.before, self.previous)
+            self.answer("applied")
+            return running
+        if not failed and time.monotonic() < self.deadline:
+            return running
+        why = "a program ended" if failed else "the programs did not count frames in time"
+        before = read_text(self.before)
+        config = self.base
+        if before is not None and before != self.base.multiplex_text:
+            replace_file(self.active, before)
+            config, problem = self.try_configuration(self.active)
+            config = config or self.base
+        self.in_use = config is not self.base
+        self.answer("rolled_back", why)
+        return self.restart(running, config)
+
+    def step(self, running: Chain) -> Chain:
+        try:
+            return self.judge(running) if self.state == "applying" else self.take(running)
+        except OSError as error:
+            print(f"synwave-chain: apply: {error}", file=sys.stderr)
+            return running
+
+
 def notify(state: str) -> None:
     """Tells systemd that the service is ready, alive or stopping, when it runs under it (NOTIFY_SOCKET)."""
     name = os.environ.get("NOTIFY_SOCKET", "")
@@ -448,13 +663,22 @@ def main(arguments: list) -> int:
     stop = []
     for number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(number, lambda *_: stop.append(True))
+    applier = None
+    if config.apply_file is not None:
+        applier = Applier(config)
+        config = applier.startup()
     chain = Chain(config)
+    chain.apply = applier
     chain.supervise()
     notify("READY=1")
     next_report = 0.0
     try:
         while not stop:
             chain.supervise()
+            if applier is not None:
+                changed = applier.step(chain)
+                if changed is not chain:
+                    chain, next_report = changed, 0.0
             if time.monotonic() >= next_report:
                 next_report = time.monotonic() + config.numbers["statistics_interval_ms"] / 1000.0
                 if not chain.publish():

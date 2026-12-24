@@ -7,6 +7,7 @@
 """The chain service against a stand-in for both programs: settings, refusals, restarts, stalls and statistics."""
 from __future__ import annotations
 
+import datetime
 import json
 import sys
 import tempfile
@@ -26,7 +27,11 @@ settings = pathlib.Path(sys.argv[2]).read_text()
 keys = dict(line.split(" = ", 1) for line in settings.splitlines() if " = " in line)
 folder = pathlib.Path(__file__).parent
 if "--check" in sys.argv:
+    if "multiplex_file" in keys and "BROKEN" in pathlib.Path(keys["multiplex_file"]).read_text():
+        sys.exit("line 1: bad value")
     sys.exit("bad value" if (folder / "refuse").exists() else 0)
+if "multiplex_file" in keys and "CRASH" in pathlib.Path(keys["multiplex_file"]).read_text():
+    sys.exit(4)
 status = pathlib.Path(keys["status_file"])
 for frame in range(1, 100000):
     if (folder / "end").exists() and "subchannel_id" in keys:
@@ -50,7 +55,7 @@ component = 5 dab
 """
 
 
-class ChainTest(unittest.TestCase):
+class Bench(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.folder = Path(self.temporary.name).resolve()
@@ -63,10 +68,10 @@ class ChainTest(unittest.TestCase):
             self.running.stop()
         self.temporary.cleanup()
 
-    def config(self, *lines):
+    def config(self, *lines, stall_ms=1000):
         program = self.folder / "stand_in.py"
         text = ["multiplex_file = multiplex.conf", f"encoder_program = {program}", f"mux_program = {program}",
-                "data_dir = out", "restart_delay_ms = 100", "stall_timeout_ms = 1000", *lines]
+                "data_dir = out", "restart_delay_ms = 100", f"stall_timeout_ms = {stall_ms}", *lines]
         (self.folder / "chain.conf").write_text("\n".join(text) + "\n")
         return chain.Config(self.folder / "chain.conf")
 
@@ -79,6 +84,9 @@ class ChainTest(unittest.TestCase):
             time.sleep(0.02)
         self.fail(what)
 
+
+
+class ChainTest(Bench):
     def test_generated_settings(self):
         config = self.config("source.1 = silence", "source.5 = file:audio.mp2", "mux.eti_file = out.eti",
                              "mux.udp_enabled = false")
@@ -154,6 +162,98 @@ class ChainTest(unittest.TestCase):
         self.assertIsNone(mux.process)
         self.assertTrue(self.running.publish("stopped"))
         self.assertEqual(json.loads((self.folder / "out" / "statistics.json").read_text())["state"], "stopped")
+
+
+class ApplyTest(Bench):
+    """apply_file: check first, try, keep or bring back the one before; the file of the operator is never written."""
+
+    def start(self):
+        config = self.config("source.1 = silence", "apply_file = request.json", "apply_trial_ms = 15000", stall_ms=20000)
+        self.applier = chain.Applier(config)
+        self.running = chain.Chain(self.applier.startup())
+        self.running.apply = self.applier
+        self.wait_for(lambda: all(child.status for child in self.running.children), "no status")
+
+    def ask(self, request_id, text=None, action="apply", age=0):
+        created = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=age)
+        request = {"service": "synwave-apply", "request_id": request_id, "action": action, "created": created.isoformat()}
+        if text is not None:
+            request["multiplex"] = text
+        (self.folder / "request.json").write_text(json.dumps(request))
+        self.running = self.applier.step(self.running)
+
+    def settle(self):
+        end = time.monotonic() + 20
+        while time.monotonic() < end:
+            self.running.supervise()
+            self.running = self.applier.step(self.running)
+            if self.applier.state != "applying":
+                return self.applier.report()
+            time.sleep(0.02)
+        self.fail("the trial did not end")
+
+    def label(self):
+        return self.running.statistics()["ensemble"]["label"]
+
+    def test_apply_and_revert(self):
+        self.start()
+        first = self.running
+        self.ask("one", MULTIPLEX.replace("Test Mux", "Second"))
+        self.assertEqual(self.applier.state, "applying")
+        self.assertIsNot(self.running, first)
+        report = self.settle()
+        self.assertEqual((report["state"], report["can_revert"], self.label()), ("applied", True, "Second"))
+        self.assertEqual(report["revision"], chain.digest(MULTIPLEX.replace("Test Mux", "Second")))
+        self.assertEqual((self.folder / "multiplex.conf").read_text(), MULTIPLEX)
+        # A restart of the service keeps what was applied.
+        again = chain.Applier(self.applier.base)
+        self.assertEqual(again.startup().ensemble["label"], "Second")
+        self.ask("two", action="revert")
+        report = self.settle()
+        self.assertEqual((report["state"], self.label()), ("applied", "Test Mux"))
+
+    def test_an_invalid_one_changes_nothing(self):
+        self.start()
+        first = self.running
+        for ident, text, words in (("a", MULTIPLEX + "# BROKEN", "bad value"), ("b", "", "too large"),
+                                   ("c", MULTIPLEX.replace("[subchannel 1]", "[subchannel 7]").replace("component = 1", "component = 7"),
+                                    "not in the multiplex")):
+            self.ask(ident, text)
+            report = self.applier.report()
+            self.assertEqual((report["request_id"], report["state"], report["can_revert"]), (ident, "rejected", False))
+            self.assertIn(words, report["detail"])
+            self.assertNotIn(str(self.folder), report["detail"])
+        self.ask("d", action="revert")
+        self.assertEqual(self.applier.report()["detail"], "there is no earlier configuration")
+        self.assertIs(self.running, first)
+        self.assertTrue(all(child.process is not None and child.restarts == 0 for child in first.children))
+
+    def test_one_that_does_not_run_goes_back(self):
+        self.start()
+        self.ask("one", MULTIPLEX.replace("Test Mux", "CRASH"))
+        report = self.settle()
+        self.assertEqual((report["state"], report["can_revert"], self.label()), ("rolled_back", False, "Test Mux"))
+        self.wait_for(lambda: all(child.status for child in self.running.children), "the earlier one did not come back")
+
+    def test_old_and_unknown_requests_are_ignored(self):
+        self.start()
+        first = self.running
+        self.ask("old", MULTIPLEX, age=300)
+        self.ask("x" * 65, MULTIPLEX)
+        (self.folder / "request.json").write_text("{")
+        self.running = self.applier.step(self.running)
+        self.assertEqual((self.applier.report()["state"], self.applier.request_id), ("idle", None))
+        self.assertIs(self.running, first)
+
+    def test_a_change_by_hand_wins_over_what_was_applied(self):
+        self.start()
+        self.ask("one", MULTIPLEX.replace("Test Mux", "Second"))
+        self.settle()
+        (self.folder / "multiplex.conf").write_text(MULTIPLEX.replace("Test Mux", "By Hand"))
+        config = chain.Config(self.folder / "chain.conf")
+        again = chain.Applier(config)
+        self.assertEqual(again.startup().ensemble["label"], "By Hand")
+        self.assertFalse(again.report()["can_revert"])
 
 
 if __name__ == "__main__":

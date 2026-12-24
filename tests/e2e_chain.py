@@ -13,6 +13,7 @@ read back with the analyzers of SYNWAVE-TOOLS, and both programs killed and star
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import shlex
@@ -151,6 +152,44 @@ def external_encoders(folder: Path, options, text: str, environment: dict, decod
         print(f"sub-channel {ident}: {result['counts']['superframes']} super frames of the {name} stand-in encoder")
 
 
+def apply_configurations(folder: Path, text: str) -> None:
+    """apply_file with the real programs: a good multiplex is taken and can be undone, a bad one changes nothing."""
+    work = folder / "apply"
+    work.mkdir()
+    for name in ("multiplex.conf", "chain_pad.conf", "test.mp2"):
+        shutil.copy(folder / name, work / name)
+    (work / "chain.conf").write_text(text + "\napply_file = request.json\n", encoding="utf-8")
+    original = (work / "multiplex.conf").read_text(encoding="utf-8")
+    changed = original.replace("label = SYNWAVE Lab", "label = SYNWAVE Two")
+    if changed == original:
+        fail("the example multiplex no longer has the label that is changed here")
+
+    def ask(request_id: str, state: str, label: str, multiplex: str = None) -> dict:
+        request = {"service": "synwave-apply", "request_id": request_id, "action": "revert" if multiplex is None else "apply",
+                   "created": datetime.datetime.now(datetime.timezone.utc).isoformat(), "multiplex": multiplex}
+        (work / "request.tmp").write_text(json.dumps(request), encoding="utf-8")
+        os.replace(work / "request.tmp", work / "request.json")
+        report = wait_for(work, lambda found: found["apply"]["request_id"] == request_id
+                          and found["apply"]["state"] != "applying" and healthy(found), f"request {request_id}")
+        if (report["apply"]["state"], report["ensemble"]["label"]) != (state, label):
+            fail(f"request {request_id}: {report['apply']} {report['ensemble']}")
+        print(f"apply {request_id}: {state}, {label} {report['apply']['detail']}")
+        return report
+
+    process = start(work)
+    before = wait_for(work, healthy, "the chain did not start")
+    pids = [item["pid"] for item in before["processes"]]
+    report = ask("bad", "rejected", "SYNWAVE Lab", original.replace("bitrate_kbps = 64", "bitrate_kbps = 7"))
+    if [item["pid"] for item in report["processes"]] != pids:
+        fail("an invalid configuration restarted a program")
+    ask("good", "applied", "SYNWAVE Two", changed)
+    take(ETI_PORT, 3 * 6144)
+    ask("undo", "applied", "SYNWAVE Lab")
+    stop(work, process)
+    if (work / "multiplex.conf").read_text(encoding="utf-8") != original:
+        fail("the file of the operator was written")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     for name in ("--muxd", "--encoderd", "--dabframes", "--tools"):
@@ -207,6 +246,7 @@ def main() -> None:
         fail("the frames of the file source did not arrive")
 
     external_encoders(folder, options, text, environment, decoder)
+    apply_configurations(folder, text)
 
     # A second run: the live outputs, and each program killed once.
     process = start(folder)
