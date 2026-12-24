@@ -6,6 +6,7 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- Inputs of the FM signal engine: RTP streams with L16 or L24 audio (`rtp.hpp`), a primary and a backup, each following the clock of its sender; detectors of silence, frozen audio and opposite phase (`detectors.hpp`); the choice of the source with cross fades and operator orders, an emergency file and a notice held in memory, and the end of the block chain when there is nothing left to play (`input_bank.hpp`). `synwave-signal-fm --scenario` runs it with two simulated input modules; see `docs/RUNNING.md` and `docs/examples/signal_fm_scenario.conf`. The UDP port of an RTP input is off by default. Simulation and loopback only; nothing is transmitted.
 - FM signal engine `synwave-signal-fm` (`include/synwave/signal_fm.hpp`, guide in `docs/RUNNING.md`, example in `docs/examples/signal_fm.conf`): a WAV file in, a file of 5 ms blocks of FM composite out, with pre-emphasis, a 15 kHz limit, pilot and RDS. Simulation only; nothing is transmitted.
 - Shared memory area between the engine and its reader (`fm_area.hpp`, a memfd on Linux) and a simulated FPGA that takes the blocks at their time on a virtual clock (`sim_fpga_fm.hpp`).
 - Asynchronous resampler with a ratio trimmed in parts per million and the loop that follows the clock of the source (`async_resampler.hpp`, `drift_loop.hpp`), checked on synthetic signals on a host.

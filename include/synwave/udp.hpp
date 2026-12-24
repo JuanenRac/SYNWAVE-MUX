@@ -158,24 +158,30 @@ public:
 
     std::uint32_t port() const { return port_; }
 
-    // The next datagram; false when none arrives in time.
-    bool receive(std::vector<std::uint8_t>& out) {
+    // The next datagram; false when none arrives in time. With `from`, also the address of the sender.
+    bool receive(std::vector<std::uint8_t>& out, std::string* from = nullptr) {
         if (handle_ == kNone) {
             return false;
         }
         std::vector<std::uint8_t> buffer(65536);
-        const auto got = recv(handle_, reinterpret_cast<char*>(buffer.data()),
+        sockaddr_in sender{};
+        socklen_t sender_length = sizeof(sender);
+        const auto got = recvfrom(handle_, reinterpret_cast<char*>(buffer.data()),
 #ifdef _WIN32
-                              static_cast<int>(buffer.size()),
+                                  static_cast<int>(buffer.size()),
 #else
-                              buffer.size(),
+                                  buffer.size(),
 #endif
-                              0);
+                                  0, reinterpret_cast<sockaddr*>(&sender), &sender_length);
         if (got <= 0) {
             return false;
         }
         buffer.resize(static_cast<std::size_t>(got));
         out = std::move(buffer);
+        if (from != nullptr) {
+            char text[INET_ADDRSTRLEN] = {};
+            *from = inet_ntop(AF_INET, &sender.sin_addr, text, sizeof(text)) != nullptr ? text : "";
+        }
         return true;
     }
 

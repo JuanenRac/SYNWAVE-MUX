@@ -18,6 +18,8 @@ FM only, one carrier, no power amplifier. SYNWAVE-MUX builds the FM composite (M
 
 `synwave-signal-fm` turns a WAV file into blocks of 5 ms of FM composite: an asynchronous resampler that follows the clock of the source, pre-emphasis, a 15 kHz limit, the pilot and RDS. The blocks cross a shared memory area to a **simulated** FPGA on a virtual clock and end in a file marked as simulated. The multiband processor of SYNWAVE-ENCODER is not connected. Nothing is transmitted; see `docs/RUNNING.md`.
 
+The engine can also take its audio from a bank of inputs (`input_bank.hpp`): a primary and a backup RTP stream, each with its own resampler, loop and detectors, an emergency file and a notice in memory. The change of source on a fault is made in the engine. With `--scenario` the two streams come from **simulated** input modules (`sim_input_module.hpp`).
+
 ## EDI input
 
 `include/synwave/edi.hpp` is the model of a DAB+ multiplex arriving as EDI from an external encoder or multiplexer, so that SYNWAVE can transmit and monitor a multiplex whose audio was coded elsewhere. The reader is strict: a frame that is not exactly what the settings allow is rejected with a named reason (`Error`), and nothing is repaired.
