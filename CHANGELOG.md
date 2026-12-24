@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.0.4] - FM and DAB signal engines and the DAB chain service
+
 ### Added
 
 - EDI input: frames with the STI-D profile (`DSTI`, ETSI TS 102 693), which an audio encoder sends to a multiplexer, are read by the network inputs of `synwave-muxd`; `allow_sti` (off by default) does the same for the reader.
