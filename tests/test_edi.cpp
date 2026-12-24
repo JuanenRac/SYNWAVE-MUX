@@ -44,7 +44,7 @@ Bytes tag_item(const Bytes& name, const Bytes& value) {
 }
 
 // DSTI frames, written from the figures of ETSI TS 102 693 (4: *ptr, 5: dsti, 7: ss<m>).
-void check_sti() {
+int check_sti() {
     EdiConfig sti;
     sti.allow_sti = true;
     const Bytes ptr = tag_item({'*', 'p', 't', 'r'}, {'D', 'S', 'T', 'I', 0, 0, 0, 0});
@@ -88,6 +88,7 @@ void check_sti() {
     CHECK(std::string(to_string(Error::BadDsti)) == "bad dsti");
     EdiConfig parsed;
     CHECK(parse_edi_config("allow_sti = on\n", parsed).empty() && parsed.allow_sti);
+    return 0;
 }
 
 }  // namespace
@@ -312,6 +313,6 @@ int main() {
     CHECK(!parse_edi_config("unknown_key = 1\n", parsed).empty());
     CHECK(parsed.require_crc == kept.require_crc && parsed.fic_bytes == kept.fic_bytes && parsed.max_tags == kept.max_tags);
     CHECK(std::string(to_string(Error::BadCrc)) == "bad crc");
-    check_sti();
+    CHECK(check_sti() == 0);
     return 0;
 }
