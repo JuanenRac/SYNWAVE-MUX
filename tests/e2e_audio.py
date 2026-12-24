@@ -148,7 +148,8 @@ def receive(kind: str, path: Path, ident: int):
                          timeout=120)
     log = run.stderr.decode(errors="replace")
     pcm = array.array("f", run.stdout[: len(run.stdout) // 8 * 8])
-    if "16bit" in log:  # builds of the receiver differ in the samples they write
+    # Builds of the receiver differ in the samples they write: 16-bit ones read as floats are far out of range or NaN.
+    if not all(-2.0 <= value <= 2.0 for value in pcm):
         whole = array.array("h", run.stdout[: len(run.stdout) // 4 * 4])
         pcm = array.array("f", (value / 32768.0 for value in whole))
     if "channels: 1," in log:  # the receiver writes one channel for mono Layer II
@@ -178,7 +179,7 @@ def judge(kind: str, path: Path, ident: int) -> None:
         good = (abs(found[0][0] - LEVEL_LEFT) < 0.05 and abs(found[1][1] - LEVEL_RIGHT) < 0.05
                 and found[0][1] < 0.03 and found[1][0] < 0.03)
     if not good:
-        fail(f"{words}: the tones did not come back")
+        fail(f"{words}: the tones did not come back\n{log[-2000:]}")
 
 
 def statistics(folder: Path):
