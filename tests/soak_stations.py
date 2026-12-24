@@ -39,7 +39,7 @@ SETTLE_S = 180  # the last part runs without faults
 TICKS = os.sysconf("SC_CLK_TCK")
 SOUNDS: dict = {}
 SEGMENTS: list = []
-SECRET: list = []  # requests that reached the "internal" machine
+INSIDE: list = []  # requests that reached the "internal" machine
 STARTED = time.monotonic()
 FAULTS_UNTIL = [0.0]
 TITLES = {1: ("cp1252", "Se\u00f1or \u201cUno\u201d \u2013 Caf\u00e9 {n}"), 2: ("utf-8", "Bj\u00f6rk \u2019{n}\u2019 \U0001f3b5"),
@@ -143,13 +143,13 @@ class Radio(Quiet):
         elif name == "silent":  # 9: sends silence for a while
             self.stream(SOUNDS["mp3"], "audio/mpeg", 9, silent=lambda: fault(127, 30, 50), quiet=SOUNDS["quiet"])
         elif name == "to-inside":  # the backup of 9 points into the "internal network"
-            self.answer(302, more=(("Location", f"http://127.0.0.2:{self.server.secret_port}/admin"),))
+            self.answer(302, more=(("Location", f"http://127.0.0.2:{self.server.inside_port}/admin"),))
         elif name == "old":  # 10: an old server that goes away altogether
             if fault(163, 40, 100):
                 return self.answer(503)
             self.stream(SOUNDS["mp3"], "audio/mpeg", 10, old=True, cut=lambda: fault(163, 40, 100))
         elif name == "inside.m3u8":  # a playlist of the internet whose segments are inside
-            segment = f"http://127.0.0.2:{self.server.secret_port}/segment.ts"
+            segment = f"http://127.0.0.2:{self.server.inside_port}/segment.ts"
             self.answer(200, "application/vnd.apple.mpegurl",
                         f"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n{segment}\n#EXT-X-ENDLIST\n".encode())
         else:
@@ -177,7 +177,7 @@ class Hls(Quiet):
 
 class Inside(Quiet):
     def do_GET(self) -> None:
-        SECRET.append(self.path)
+        INSIDE.append(self.path)
         self.answer(200, "audio/mpeg", SOUNDS["mp3"][:65536])
 
 
@@ -287,10 +287,11 @@ def main() -> None:
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
                     "-keyout", str(folder / "key.pem"), "-out", str(folder / "cert.pem")], check=True, capture_output=True)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(folder / "cert.pem", folder / "key.pem")
-    secret_port = serve("127.0.0.2", Inside)
+    inside_port = serve("127.0.0.2", Inside)
     radio_port = serve("127.0.0.1", Radio)
-    Radio.server_instance.secret_port = secret_port
+    Radio.server_instance.inside_port = inside_port
     hls_port = serve("127.0.0.1", Hls, context)
     base = f"http://127.0.0.1:{radio_port}"
 
@@ -419,8 +420,8 @@ def main() -> None:
 
     if away:
         fail(f"stations are not back: {away}")
-    if SECRET:
-        fail(f"the internal address was asked: {SECRET[:5]}")
+    if INSIDE:
+        fail(f"the internal address was asked {len(INSIDE)} times")
     if "refused" not in messages:
         fail("nothing was refused: the addresses inside were not tried")
     if "Traceback" in messages:
