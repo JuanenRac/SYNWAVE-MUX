@@ -29,6 +29,7 @@
 #include "synwave/pft.hpp"
 #include "synwave/redundancy.hpp"
 #include "synwave/stream.hpp"
+#include "synwave/zmq.hpp"
 
 namespace synwave::mux::service {
 
@@ -39,7 +40,7 @@ namespace synwave::mux::service {
 
 using Bytes = std::vector<std::uint8_t>;
 
-enum class InputKind { Silence, File, Tcp, Udp };
+enum class InputKind { Silence, File, Tcp, Udp, Zmq };
 enum class IqFormat { Cf32, Cs16, Cu8 };
 
 struct Endpoint {
@@ -54,8 +55,24 @@ struct InputSpec {
     std::optional<Endpoint> second;  // a second UDP path of the same source
 };
 
+// One more place the EDI goes to, with its own protection: a UDP address (unicast or multicast, AF packets or PFT
+// fragments) or a TCP server this service connects to, and connects again to after a cut.
+struct Destination {
+    unsigned id = 0;
+    bool tcp = false;
+    Endpoint endpoint;
+    bool pft = false;
+    int fec = -1;  // lost fragments of a packet that can be made again, 0 to 5; -1 without Reed-Solomon
+    bool enabled = false;  // destination.N.enabled; nothing is sent while off
+};
+
+constexpr unsigned kMaxDestinations = 16;
+
 struct ServiceConfig {
     std::string multiplex_file;
+    std::vector<Destination> destinations;  // destination.N
+    bool zmq_enabled = false;               // the switch of every zmq input
+    bool watch_multiplex = false;           // take a changed multiplex file without stopping
     std::map<unsigned, InputSpec> inputs;  // by sub-channel id; one without an entry is silent
     std::string eti_file;
     std::string edi_file;
@@ -96,6 +113,32 @@ inline bool endpoint(std::string_view text, Endpoint& out) {
     return udp::detail::endpoint(out.address, out.port, ignored);
 }
 
+// "udp:ADDRESS:PORT [pft] [fec=N]" or "tcp:ADDRESS:PORT".
+inline bool destination(const std::string& text, Destination& out) {
+    std::istringstream words(text);
+    std::string first;
+    if (!(words >> first) || first.size() < 5) {
+        return false;
+    }
+    const std::string kind = first.substr(0, 4);
+    if ((kind != "udp:" && kind != "tcp:") || !endpoint(std::string_view(first).substr(4), out.endpoint) || out.endpoint.port == 0) {
+        return false;
+    }
+    out.tcp = kind == "tcp:";
+    for (std::string word; words >> word;) {
+        unsigned long lost = 0;
+        if (!out.tcp && word == "pft" && !out.pft) {
+            out.pft = true;
+        } else if (!out.tcp && word.rfind("fec=", 0) == 0 && out.fec < 0 &&
+                   synwave::mux::detail::to_unsigned(std::string_view(word).substr(4), 10, lost) && lost <= pft::kMaxRecoverable) {
+            out.fec = static_cast<int>(lost);
+        } else {
+            return false;
+        }
+    }
+    return out.fec < 0 || out.pft;  // the FEC is part of PFT
+}
+
 }  // namespace detail
 
 // Reads "key = value" lines ('#' starts a comment line). An empty string on success; otherwise `config` is left unchanged
@@ -104,6 +147,7 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
     ServiceConfig c;
     std::string output_lines;  // the keys of the EDI output are read by its own parser
     std::map<unsigned, Endpoint> second_paths;
+    std::map<unsigned, bool> switches;  // destination.N.enabled
     std::istringstream lines{std::string(text)};
     std::string raw;
     std::size_t number = 0;
@@ -143,6 +187,9 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
             } else if (value.rfind("udp:", 0) == 0) {
                 spec.kind = InputKind::Udp;
                 ok = ok && detail::endpoint(std::string_view(value).substr(4), spec.endpoint);
+            } else if (value.rfind("zmq:", 0) == 0) {
+                spec.kind = InputKind::Zmq;
+                ok = ok && detail::endpoint(std::string_view(value).substr(4), spec.endpoint);
             } else {
                 ok = ok && value == "silence";
             }
@@ -157,6 +204,26 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
             if (ok) {
                 second_paths[static_cast<unsigned>(whole)] = e;
             }
+        } else if (key.rfind("destination.", 0) == 0 && key.size() > 20 && key.compare(key.size() - 8, 8, ".enabled") == 0) {
+            bool on = false;
+            ok = synwave::mux::detail::to_unsigned(std::string_view(key).substr(12, key.size() - 20), 10, whole) &&
+                 whole >= 1 && whole <= kMaxDestinations && synwave::mux::detail::to_bool(value, on) &&
+                 switches.emplace(static_cast<unsigned>(whole), on).second;
+        } else if (key == "zmq_enabled") {
+            ok = synwave::mux::detail::to_bool(value, c.zmq_enabled);
+        } else if (key.rfind("destination.", 0) == 0) {
+            Destination d;
+            ok = synwave::mux::detail::to_unsigned(std::string_view(key).substr(12), 10, whole) && whole >= 1 &&
+                 whole <= kMaxDestinations && detail::destination(value, d);
+            d.id = static_cast<unsigned>(whole);
+            for (const Destination& other : c.destinations) {
+                ok = ok && other.id != d.id;
+            }
+            if (ok) {
+                c.destinations.push_back(d);
+            }
+        } else if (key == "watch_multiplex") {
+            ok = synwave::mux::detail::to_bool(value, c.watch_multiplex);
         } else if (key == "redundancy_window") {
             count(c.redundancy_window, 0, 64);
         } else if (key == "eti_file") {
@@ -224,6 +291,18 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
             return "input2." + std::to_string(entry.first) + " needs a udp input." + std::to_string(entry.first);
         }
         first->second.second = entry.second;
+    }
+    for (const auto& entry : switches) {
+        bool found = false;
+        for (Destination& d : c.destinations) {
+            if (d.id == entry.first) {
+                d.enabled = entry.second;
+                found = true;
+            }
+        }
+        if (!found) {
+            return "destination." + std::to_string(entry.first) + ".enabled needs a destination." + std::to_string(entry.first);
+        }
     }
     const std::string problem = edi::parse_output_config(output_lines, c.output);
     if (!problem.empty()) {
@@ -352,6 +431,10 @@ struct Input {
     std::unique_ptr<net::TcpSource> tcp;
     std::unique_ptr<net::UdpSource> udp;
     std::unique_ptr<net::UdpSource> udp_second;
+    std::unique_ptr<zmq::Source> zmq;
+    bool disabled = false;  // a zmq input with zmq_enabled off: nothing is opened and it sends zeros
+    int level_left = -1;  // the audio levels an encoder reports over ZeroMQ, 0 to 32767; -1 none
+    int level_right = -1;
     net::AfSplitter splitter;
     std::unique_ptr<link::Receiver> receiver;  // network inputs only
     Bytes file;
@@ -365,6 +448,17 @@ struct Input {
     std::size_t silent_frames = 0;  // frames in a row made of zeros
     std::size_t connections = 0;
     std::size_t fragments_seen = 0;  // bad PFT fragments already counted
+};
+
+// One destination at work.
+struct Output {
+    Destination spec;
+    std::unique_ptr<edi::Packetizer> packetizer;
+    udp::Sender udp;
+    net::TcpClient tcp;
+    std::size_t packets = 0;  // datagrams sent, or AF packets written to a TCP connection
+    std::size_t errors = 0;   // datagrams the system did not take
+    std::size_t discarded = 0;  // AF packets made while there was no TCP connection
 };
 
 class Service {
@@ -414,6 +508,10 @@ public:
             if (spec != config.inputs.end()) {
                 input->spec = spec->second;
             }
+            if (input->spec.kind == InputKind::Zmq && !config.zmq_enabled) {
+                input->disabled = true;
+                input->spec.kind = InputKind::Silence;
+            }
             const InputSpec& in = input->spec;
             if (in.kind == InputKind::File) {
                 std::string data;
@@ -436,6 +534,11 @@ public:
                     if (!input->udp_second->open(in.second->address, in.second->port)) {
                         return "cannot listen on UDP port " + std::to_string(in.second->port);
                     }
+                }
+            } else if (in.kind == InputKind::Zmq) {
+                input->zmq = std::make_unique<zmq::Source>();
+                if (!input->zmq->open(in.endpoint.address, in.endpoint.port)) {
+                    return "cannot listen on TCP port " + std::to_string(in.endpoint.port);
                 }
             }
             if (input->tcp || input->udp) {
@@ -475,6 +578,36 @@ public:
         packetizer_ = std::make_unique<edi::Packetizer>(config.output);
         edi::OutputConfig plain;  // files and TCP carry AF packets without PFT
         stream_packetizer_ = std::make_unique<edi::Packetizer>(plain);
+        outputs_.clear();
+        for (const Destination& d : config.destinations) {
+            auto output = std::make_unique<Output>();
+            output->spec = d;
+            edi::OutputConfig settings;
+            settings.udp_enabled = !d.tcp;
+            settings.udp_address = d.endpoint.address;
+            settings.udp_port = d.endpoint.port;
+            settings.pft_enabled = d.pft;
+            settings.pft.fec = d.fec >= 0;
+            settings.pft.recoverable = d.fec > 0 ? static_cast<unsigned>(d.fec) : 0;
+            const std::string where = "destination." + std::to_string(d.id) + ": ";
+            if (!d.enabled) {
+                // listed in the state, with nothing opened
+            } else if (d.tcp) {
+                if (!output->tcp.open(d.endpoint.address, d.endpoint.port)) {
+                    return where + "bad address";
+                }
+            } else {
+                problem = output->udp.open(settings);
+                if (!problem.empty()) {
+                    return where + problem;
+                }
+            }
+            output->packetizer = std::make_unique<edi::Packetizer>(settings);
+            outputs_.push_back(std::move(output));
+        }
+        multiplex_text_ = text;
+        updates_ = 0;
+        refused_.clear();
         start_ms_ = config.start_time != 0 ? config.start_time * 1000 : unix_ms;
         start_ms_ -= start_ms_ % dab::kFrameMs;
         frames_ = 0;
@@ -514,6 +647,12 @@ public:
             multiplexer_.set_time(dab::date_time(next_frame_ms()));
         } else {
             multiplexer_.clear_time();
+        }
+        if (config_.watch_multiplex && frames_ % 42 == 0) {
+            read_multiplex();
+        }
+        for (auto& output : outputs_) {
+            output->tcp.maintain(unix_ms);
         }
         if (!config_.control_file.empty() && frames_ % 42 == 0) {
             read_control();
@@ -564,7 +703,7 @@ public:
         for (const auto& in : inputs_) {
             const char* state = "ok";
             if (in->spec.kind == InputKind::Silence) {
-                state = "silence";
+                state = in->disabled ? "disabled" : "silence";
             } else if (in->spec.kind != InputKind::File &&
                        (in->last_data_ms < 0 || unix_ms - in->last_data_ms > static_cast<std::int64_t>(config_.stale_ms))) {
                 state = "stale";
@@ -591,16 +730,36 @@ public:
                 }
                 list << "]";
             }
+            if (in->spec.kind == InputKind::Zmq && in->level_left >= 0) {
+                list << ",\"level_left\":" << in->level_left << ",\"level_right\":" << in->level_right;
+            }
             list << "}";
             first = false;
         }
-        const std::size_t errors = eti_.errors() + edi_.errors() + iq_.errors() + send_errors_;
+        std::ostringstream destinations;
+        std::size_t destination_errors = 0;
+        for (const auto& output : outputs_) {
+            destinations << (destinations.tellp() > 0 ? "," : "") << "{\"destination\":" << output->spec.id << ",\"kind\":\""
+                         << (output->spec.tcp ? "tcp" : "udp") << "\",\"enabled\":" << (output->spec.enabled ? "true" : "false")
+                         << ",\"packets\":" << output->packets;
+            if (output->spec.tcp) {
+                destinations << ",\"connected\":" << (output->tcp.connected() ? "true" : "false")
+                             << ",\"connections\":" << output->tcp.connections() << ",\"discarded\":" << output->discarded;
+                alarms += output->spec.enabled && !output->tcp.connected() ? 1U : 0U;
+            } else {
+                destinations << ",\"errors\":" << output->errors;
+                destination_errors += output->errors;
+            }
+            destinations << "}";
+        }
+        const std::size_t errors = eti_.errors() + edi_.errors() + iq_.errors() + send_errors_ + destination_errors;
         out << "{\"service\":\"synwave-muxd\",\"frames\":" << frames_ << ",\"alarms\":" << alarms
             << ",\"clock_synchronised\":" << (synced ? (*synced ? "true" : "false") : "null") << ",\"time_reference\":\"" << time_reference() << "\",\"resyncs\":" << resyncs_
             << ",\"output_errors\":" << errors << ",\"tcp_clients\":" << fanout_.clients()
             << ",\"tcp_clients_dropped\":" << fanout_.dropped() << ",\"eti_tcp_clients\":" << eti_fanout_.clients()
-            << ",\"eti_tcp_clients_dropped\":" << eti_fanout_.dropped() << ",\"control_errors\":" << control_errors_ << ",\"inputs\":["
-            << list.str() << "]}\n";
+            << ",\"eti_tcp_clients_dropped\":" << eti_fanout_.dropped() << ",\"control_errors\":" << control_errors_
+            << ",\"multiplex_updates\":" << updates_ << ",\"multiplex_refused\":\"" << refused_
+            << "\",\"destinations\":[" << destinations.str() << "],\"inputs\":[" << list.str() << "]}\n";
         return out.str();
     }
 
@@ -657,9 +816,14 @@ private:
             ++input.rejected;
             return;
         }
+        accept(input, found->data, unix_ms);
+    }
+
+    // Data of a source into the buffer of its sub-channel.
+    void accept(Input& input, const Bytes& data, std::int64_t unix_ms) {
         ++input.packets;
         input.last_data_ms = unix_ms;
-        input.buffer.insert(input.buffer.end(), found->data.begin(), found->data.end());
+        input.buffer.insert(input.buffer.end(), data.begin(), data.end());
         while (input.buffer.size() > input.frame * config_.buffer_frames) {
             input.buffer.erase(input.buffer.begin(), input.buffer.begin() + static_cast<std::ptrdiff_t>(input.frame));
             input.overflows += input.frame;
@@ -685,6 +849,20 @@ private:
             }
         } else if (input.udp) {
             receive_udp(input, unix_ms);
+        } else if (input.zmq) {
+            std::vector<Bytes> messages;
+            input.zmq->poll(messages);
+            input.connections = input.zmq->connections();
+            for (const Bytes& message : messages) {
+                zmq::EncoderMessage audio;
+                if (!zmq::parse_encoder_message(message, audio) || audio.data.size() % input.frame != 0) {
+                    ++input.rejected;  // damaged, or coded at another bit rate than the sub-channel
+                    continue;
+                }
+                input.level_left = audio.level_left;
+                input.level_right = audio.level_right;
+                accept(input, audio.data, unix_ms);
+            }
         }
     }
 
@@ -748,6 +926,29 @@ private:
         }
     }
 
+    // A changed multiplex file while running: labels and service information are taken at once, without stopping. What
+    // changes the organisation of the multiplex is refused, because it needs a restart.
+    void read_multiplex() {
+        std::string text;
+        if (!read_file(path(config_.multiplex_file), text) || text == multiplex_text_) {
+            return;
+        }
+        multiplex_text_ = text;
+        fic::Ensemble wanted;
+        std::string problem = dab::parse_multiplex_config(text, wanted);
+        if (problem.empty()) {
+            problem = multiplexer_.update(wanted);
+        }
+        if (problem.empty()) {
+            ensemble_ = wanted;
+            ++updates_;
+        }
+        refused_.clear();
+        for (const char c : problem) {  // it goes into the JSON of the state
+            refused_ += c == '"' || c == '\\' || static_cast<unsigned char>(c) < 0x20 ? ' ' : c;
+        }
+    }
+
     void read_control() {
         std::string text;
         std::vector<fic::Switching> active;
@@ -779,6 +980,21 @@ private:
                 }
                 if (sender_second_.is_open() && !sender_second_.send(datagram)) {
                     ++send_errors_;
+                }
+            }
+        }
+        for (auto& output : outputs_) {
+            if (!output->spec.enabled) {
+                continue;
+            }
+            for (const Bytes& datagram : output->packetizer->packetize(frame)) {
+                if (!output->spec.tcp) {
+                    ++(output->udp.send(datagram) ? output->packets : output->errors);
+                } else if (output->tcp.connected()) {
+                    output->tcp.send(datagram);
+                    ++output->packets;
+                } else {
+                    ++output->discarded;
                 }
             }
         }
@@ -825,6 +1041,10 @@ private:
     udp::Sender sender_second_;
     std::unique_ptr<edi::Packetizer> packetizer_;
     std::unique_ptr<edi::Packetizer> stream_packetizer_;
+    std::vector<std::unique_ptr<Output>> outputs_;
+    std::string multiplex_text_;  // the last one read
+    std::string refused_;         // why the last changed multiplex file was not taken
+    std::size_t updates_ = 0;
     std::function<std::optional<bool>()> clock_probe_ = dab::clock_synchronised;
     std::optional<std::int64_t> clock_lost_ms_;
     std::int64_t start_ms_ = 0;

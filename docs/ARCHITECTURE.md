@@ -62,7 +62,7 @@ Limits: no transmitter identification (TII), no time stamps for single-frequency
 
 ## Service
 
-`synwave-muxd` (`include/synwave/service.hpp`) runs the multiplexer continuously: inputs by file, TCP or UDP, outputs to files and the network, time stamps and service information. It is described in `docs/RUNNING.md`.
+`synwave-muxd` (`include/synwave/service.hpp`) runs the multiplexer continuously: inputs by file, TCP, UDP or ZeroMQ (`include/synwave/zmq.hpp`), outputs to files and the network, to several destinations if wanted, time stamps and service information. It is described in `docs/RUNNING.md`.
 
 ## Forwarding
 

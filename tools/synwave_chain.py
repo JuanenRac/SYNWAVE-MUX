@@ -43,7 +43,7 @@ REQUEST_MAX_AGE_S = 60.0  # an older request is not acted on: whoever sent it st
 TRIAL_FRAMES = 50  # logical frames the multiplexer has to make with a new configuration (1.2 s of signal)
 DETAIL_MAX = 200
 # Sources that are an EDI input of synwave-muxd, fed by an encoder that this service does not start.
-NETWORK_SOURCES = ("tcp", "udp")
+NETWORK_SOURCES = ("tcp", "udp", "zmq")
 
 
 class ConfigError(Exception):
@@ -190,7 +190,7 @@ class Config:
         if kind == "tone":
             raise ConfigError(where + "a tone cannot be a source: there is no audio codec here. Use file:PATH with coded "
                               "audio, or external:FILE with an encoder of your own")
-        raise ConfigError(where + "a source is silence, external:FILE, tcp:ADDRESS:PORT, udp:ADDRESS:PORT, file:PATH or none")
+        raise ConfigError(where + "a source is silence, external:FILE, tcp:ADDRESS:PORT, udp:ADDRESS:PORT, zmq:ADDRESS:PORT, file:PATH or none")
 
     def check_sources(self) -> None:
         try:
@@ -210,9 +210,14 @@ class Config:
                 raise ConfigError(f"pad_file.{ident} and slides_dir.{ident} go with source.{ident} = silence")
         taken = {str(self.numbers["encoder_port_base"] + ident): ident for ident in self.encoder_ids()}
         for ident, (kind, name) in sorted(self.sources.items()):
-            if kind == "tcp" and name.rpartition(":")[2] in taken:
+            if kind in ("tcp", "zmq") and name.rpartition(":")[2] in taken:
                 raise ConfigError(f"source.{ident}: this port is the one of the encoder of sub-channel "
                                   f"{taken[name.rpartition(':')[2]]}")
+
+        zmq_on = self.mux_settings.get("zmq_enabled", "off").lower() in ("on", "true", "yes", "1")
+        for ident, (kind, _) in sorted(self.sources.items()):
+            if kind == "zmq" and not zmq_on:
+                raise ConfigError(f"source.{ident}: ZeroMQ is off; set mux.zmq_enabled = on")
 
     def encoder_ids(self) -> list:
         return sorted(ident for ident, (kind, _) in self.sources.items() if kind in ("silence", "external"))

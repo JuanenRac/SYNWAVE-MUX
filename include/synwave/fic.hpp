@@ -403,6 +403,42 @@ inline bool read_fib(const std::uint8_t* fib, std::vector<Fig>& out) {
 // The room left goes to the labels, the service information and the service following databases, the most overdue first, so
 // that each label and piece of service information goes out at least once every kLabelPeriods periods and each database at
 // least once every kDatabasePeriods. An ensemble that cannot meet that is refused by configure().
+// Whether two ensembles have the same multiplex organisation: the same ensemble, sub-channels, services and components.
+// Labels and service information may differ. A change of the organisation is a reconfiguration, which this multiplexer
+// does not announce (EN 300 401 clause 6.5): it needs a restart.
+inline bool same_organisation(Ensemble a, Ensemble b) {
+    assign_scids(a);
+    assign_scids(b);
+    if (a.eid != b.eid || a.sub_channels.size() != b.sub_channels.size() || a.services.size() != b.services.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.sub_channels.size(); ++i) {
+        const SubChannel& x = a.sub_channels[i];
+        const SubChannel& y = b.sub_channels[i];
+        if (x.id != y.id || x.bitrate_kbps != y.bitrate_kbps || x.level != y.level || x.protection != y.protection ||
+            x.fec_scheme != y.fec_scheme) {
+            return false;
+        }
+    }
+    for (std::size_t i = 0; i < a.services.size(); ++i) {
+        const Service& x = a.services[i];
+        const Service& y = b.services[i];
+        if (x.sid != y.sid || x.components.size() != y.components.size()) {
+            return false;
+        }
+        for (std::size_t c = 0; c < x.components.size(); ++c) {
+            const Component& p = x.components[c];
+            const Component& q = y.components[c];
+            if (p.subchannel_id != q.subchannel_id || p.ascty != q.ascty || p.packet != q.packet ||
+                (p.packet && (p.scid != q.scid || p.packet_address != q.packet_address || p.dscty != q.dscty ||
+                              p.data_groups != q.data_groups))) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 class Carousel {
 public:
     // An empty string on success; otherwise the problem, and the carousel stays as it was.
@@ -443,6 +479,26 @@ public:
         active_.clear();
         ending_.clear();
         configured_ = true;
+        return std::string();
+    }
+
+    // New labels and service information while running; the CIF count and the announcements go on. An empty string on
+    // success; otherwise the problem, and the carousel stays as it was.
+    std::string update(const Ensemble& wanted) {
+        if (!configured_ || !same_organisation(ensemble_, wanted)) {
+            return "the organisation of the multiplex changes: it needs a restart";
+        }
+        Carousel next;
+        const std::string problem = next.configure(wanted);
+        if (!problem.empty()) {
+            return problem;
+        }
+        ensemble_ = std::move(next.ensemble_);
+        mci_ = std::move(next.mci_);
+        items_ = std::move(next.items_);
+        for (Item& item : items_) {
+            item.last = static_cast<long>(periods_) - 1;
+        }
         return std::string();
     }
 

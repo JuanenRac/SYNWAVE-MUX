@@ -111,6 +111,12 @@ public:
         return std::string();
     }
 
+    // Takes new labels and service information without stopping: the CIF count, the queues and the announcements go on.
+    // Refused, with nothing changed, when the organisation differs (see fic::same_organisation) or the FIC cannot carry it.
+    std::string update(const fic::Ensemble& wanted) {
+        return configured_ ? carousel_.update(wanted) : std::string("the multiplexer is not configured");
+    }
+
     // Appends bytes to the input of a sub-channel. False when the sub-channel is unknown or the data would not fit in its
     // queue; nothing is taken then.
     bool push(unsigned sub_channel_id, const Bytes& data) {

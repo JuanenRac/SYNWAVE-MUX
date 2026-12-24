@@ -6,6 +6,10 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- `synwave-muxd`: `input.N = zmq:ADDRESS:PORT` takes a sub-channel from an encoder that publishes over ZeroMQ, as ODR-AudioEnc does (DAB+ and DAB), without the ZeroMQ library, when `zmq_enabled = on` (off by default); the audio levels it reports are in the state file. No authentication or encryption. The DAB chain service takes `source.N = zmq:ADDRESS:PORT` with `mux.zmq_enabled = on`.
+- `synwave-muxd`: `destination.1` to `destination.16` send the EDI to more places, each with its own PFT and Reed-Solomon protection over UDP, or to a TCP server that is connected to again after a cut, each switched with `destination.N.enabled` (off by default), with figures for each one in the state file.
+- `synwave-muxd`: with `watch_multiplex = on` (off by default) a changed multiplex file is taken without stopping when only labels and service information change; a change of the organisation is refused with the reason.
+- Test with the real ODR-AudioEnc over ZeroMQ and EDI and with two EDI destinations (`tests/e2e_encoders.py`, run by hand). Simulated audio, no radio.
 - Streaming stations: the addresses of the streams are not trusted. Redirections, playlist entries, HLS segments and logos are followed only with http or https and to the internet; the new setting `private_networks` names the networks of your own that are allowed, and a refused station raises the alarm `BLOCKED`. ffmpeg goes through a proxy of the service that applies the same rule (`docs/STATIONS.md`).
 - Titles of Ogg streams (Vorbis and Opus comments) and of old `ICY 200 OK` servers as dynamic label.
 - Long run of ten stations with failing sources on arm64 (workflow `Soak`, `tests/soak_stations.py`): every station comes back, the multiplex goes out without a hole, and CPU time and memory are reported. Simulated sources, no radio; not tried on a CM5.
