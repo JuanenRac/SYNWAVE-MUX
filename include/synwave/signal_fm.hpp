@@ -253,8 +253,8 @@ private:
         std::array<std::int32_t, kFmBlockSamples> block{};
         const double scale = mpx_.config().max_deviation_hz / kFullScaleDeviationHz * 2147483648.0;
         for (std::size_t n = 0; n < kFmBlockSamples; ++n) {
-            const float gain = power_control_.gain();  // 1 while the control is off; of the audio only
-            const double sample = mpx_.process(wide[2 * n] * gain, wide[2 * n + 1] * gain);
+            const double gain = power_control_.gain();  // 1 while the control is off; of the audio only
+            const double sample = mpx_.process(static_cast<double>(wide[2 * n]) * gain, static_cast<double>(wide[2 * n + 1]) * gain);
             if (power_.push(static_cast<float>(sample))) {
                 power_control_.update(power_.power_dbr(), power_.recent_dbr());
             }
