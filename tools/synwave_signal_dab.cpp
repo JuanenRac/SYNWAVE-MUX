@@ -34,6 +34,10 @@ std::int64_t unix_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
+std::int64_t steady_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 bool read_file(const std::string& name, std::string& out) {
     std::ifstream in(name, std::ios::binary);
     std::ostringstream data;
@@ -172,12 +176,16 @@ int main(int argc, char** argv) {
 
     std::signal(SIGINT, request_stop);
     std::signal(SIGTERM, request_stop);
-    std::int64_t next_tick = unix_ms();
+    // In a network the time of day says when a frame leaves. Outside one only intervals matter, so the clock of the engine
+    // does not move when the time of the computer is corrected.
+    const std::int64_t started = unix_ms() - steady_ms();
+    const auto clock = [&config, started] { return config.sfn ? unix_ms() : started + steady_ms(); };
+    std::int64_t next_tick = clock();
     std::int64_t next_report = 0;
     std::uint32_t sequence = 0;
     std::size_t send_errors = 0;
     while (stop_requested == 0 && (config.max_frames == 0 || engine.stats().delivered < config.max_frames)) {
-        const std::int64_t now = unix_ms();
+        const std::int64_t now = clock();
         if (config.input == forward::InputKind::Udp) {
             dabengine::Bytes datagram;
             for (unsigned i = 0; i < 256 && udp.receive(datagram); ++i) {

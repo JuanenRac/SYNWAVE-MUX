@@ -10,6 +10,10 @@
 
 Every frame of the source carries its number, so the frames the SIMULATED FPGA took say which were lost and whether each
 one kept its place. Two sites in a single frequency network lose different datagrams of the same stream.
+
+The programs run in real time, so a stalled or stepped clock of the computer can make a frame late or make the engine
+correct a drift. The engine counts every such event; a run with one of them says nothing about the losses and is made
+again, at most ATTEMPTS times. Only a run without any is judged.
 """
 from __future__ import annotations
 
@@ -28,6 +32,8 @@ from pathlib import Path
 NUMBERS = 200  # frames of the looped source file; each is filled with its number
 SENT = 250  # frames the multiplexer makes (6 s)
 BURST = range(100, 108)  # datagrams lost in a row
+ATTEMPTS = 4
+DISTURBANCES = ("rejected", "late", "dropped", "repeated", "restarts", "to_file")  # counters that a calm run leaves at 0
 MULTIPLEX = """[ensemble]
 id = 4FFF
 label = Loss Test
@@ -127,6 +133,12 @@ def run(arguments, folder: Path, sites, sfn: bool):
         encoding="utf-8",
     )
     relay.start()
+    for index in range(len(sites)):  # an engine that is not listening yet would miss datagrams the relay did not drop
+        for _ in range(600):
+            if (folder / f"site{index}.json").exists():
+                break
+            threading.Event().wait(0.05)
+        assert (folder / f"site{index}.json").exists(), f"engine {index} did not start"
     try:
         subprocess.run([arguments.muxd, "--config", str(folder / "mux.conf")], check=True, timeout=60)
         threading.Event().wait(2.0)  # what is buffered, or waits for its time, is delivered
@@ -141,10 +153,26 @@ def run(arguments, folder: Path, sites, sfn: bool):
         assert engine.returncode == 0, f"engine {index} ended with {engine.returncode}"
         status = json.loads((folder / f"site{index}.json").read_text(encoding="utf-8"))
         assert status["origin"] == "SIMULATED"
-        assert "fpga_bad=0 fpga_jumps=0 " in summaries[index], summaries[index]
+        assert "fpga_bad=0 " in summaries[index], summaries[index]
+        status["fpga_jumps"] = int(summaries[index].split("fpga_jumps=")[1].split()[0])
         results.append((read_frames(folder / f"site{index}.swdb"), status))
     assert relay.seen == SENT, f"the relay saw {relay.seen} datagrams"
     return relay, results
+
+
+def calm_run(arguments, folder: Path, sites, sfn: bool):
+    """A run in which no engine and not the multiplexer had a timing event."""
+    for attempt in range(1, ATTEMPTS + 1):
+        for old in [*folder.glob("site*.json"), *folder.glob("site*.swdb"), *folder.glob("mux.json")]:
+            old.unlink()
+        relay, results = run(arguments, folder, sites, sfn)
+        events = [{key: status[key] for key in DISTURBANCES if status[key]} for _, status in results]
+        resyncs = json.loads((folder / "mux.json").read_text(encoding="utf-8"))["resyncs"]
+        if not resyncs and not any(events):
+            assert all(status["fpga_jumps"] == 0 for _, status in results), "the CIF count jumped in a calm run"
+            return relay, results
+        print(f"attempt {attempt} disturbed: engines={events} multiplexer resyncs={resyncs}", flush=True)
+    raise AssertionError(f"no run without timing events in {ATTEMPTS} attempts")
 
 
 def check_places(frames, lost) -> tuple[int, int]:
@@ -191,16 +219,18 @@ def main() -> int:
         (folder / "multiplex.conf").write_text(MULTIPLEX, encoding="utf-8")
         (folder / "source.bin").write_bytes(b"".join(bytes([1 + n]) * 192 for n in range(NUMBERS)))
 
-        relay, [(frames, status)] = run(arguments, folder, [losses(7, 0.06, True)], sfn=False)
+        relay, [(frames, status)] = calm_run(arguments, folder, [losses(7, 0.06, True)], sfn=False)
+        print(f"free: status={status}", flush=True)
         good, stood_in = check_places(frames, relay.lost[0])
-        print(f"free: good={good} substituted={stood_in} lost={len(relay.lost[0])} status={status}")
+        print(f"free: good={good} substituted={stood_in} lost={len(relay.lost[0])}")
         assert good > 170 and stood_in == len(relay.lost[0]), "every lost frame has its substitute"
 
-        relay, sites = run(arguments, folder, [losses(11, 0.05, True), losses(23, 0.05, False)], sfn=True)
+        relay, sites = calm_run(arguments, folder, [losses(11, 0.05, True), losses(23, 0.05, False)], sfn=True)
         by_time = []
         for index, (frames, status) in enumerate(sites):
+            print(f"sfn site {index}: status={status}", flush=True)
             good, stood_in = check_places(frames, relay.lost[index])
-            print(f"sfn site {index}: good={good} substituted={stood_in} lost={len(relay.lost[index])} status={status}")
+            print(f"sfn site {index}: good={good} substituted={stood_in} lost={len(relay.lost[index])}")
             assert good > 170 and stood_in > 0
             by_time.append({emit: (substitute, whole) for _, substitute, emit, _, whole in frames})
         common = [t for t in by_time[0] if t in by_time[1] and not by_time[0][t][0] and not by_time[1][t][0]]
