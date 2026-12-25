@@ -16,6 +16,7 @@ import subprocess
 import ssl
 import shutil
 import os
+import re
 import socketserver
 import sys
 import tempfile
@@ -824,6 +825,21 @@ class Api(unittest.TestCase):
             channel.selector.got_audio, channel.on_air = True, "silence"
             codes = [alarm["code"] for alarm in channel.alarms("ok")]
         self.assertIn("BACKUP", codes)
+
+
+class InstalledFiles(unittest.TestCase):
+    """Every module of this folder that an installed program imports is copied by the installers too."""
+
+    def test_the_installers_copy_what_the_programs_import(self):
+        tools = ROOT / "tools"
+        for installer in ("install_stations.sh", "install_chain.sh"):
+            script = (tools / installer).read_text(encoding="utf-8")
+            copied = re.search(r"^for name in ([^;]*\.py[^;]*); do$", script, re.MULTILINE).group(1).split()
+            for name in copied:
+                wanted = re.findall(r"^(?:import|from) (\w+)", (tools / name).read_text(encoding="utf-8"), re.MULTILINE)
+                for module in wanted:
+                    if (tools / f"{module}.py").is_file():
+                        self.assertIn(f"{module}.py", copied, f"{installer}: {name} imports {module}")
 
 
 if __name__ == "__main__":
