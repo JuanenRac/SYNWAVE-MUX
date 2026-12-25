@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.0.8] - Encoder choice of each station with our own by default and lower processor use
+
 ### Added
 
 - The status of the stations service lists in `encoder_capabilities` what each encoder takes: codings, channel modes, bit rates and its own options.
