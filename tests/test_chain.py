@@ -21,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
+import chain_cpu  # noqa: E402
 import synwave_chain as chain  # noqa: E402
 
 # Reads its settings file, counts frames into the status file. "refuse", "hang" and "end" change what it does.
@@ -181,6 +182,37 @@ class ChainTest(Bench):
         self.assertIsNone(mux.process)
         self.assertTrue(self.running.publish("stopped"))
         self.assertEqual(json.loads((self.folder / "out" / "statistics.json").read_text())["state"], "stopped")
+
+
+class CpuTest(Bench):
+    CASES = json.loads((ROOT / "tests" / "data" / "affinity_cases.json").read_text(encoding="utf-8"))
+
+    def test_the_shared_cases(self):
+        for case in self.CASES["affinity"]:
+            capacities = {int(cpu): value for cpu, value in case["capacities"].items()}
+            self.assertEqual(chain_cpu.affinity_cpus(case["setting"], capacities), case["cpus"], case["name"])
+        for setting in self.CASES["refused_settings"]:
+            with self.assertRaises(ValueError, msg=repr(setting)):
+                chain_cpu.affinity_cpus(setting, {})
+
+    def test_the_topology_is_read_from_sysfs(self):
+        for cpu, capacity in enumerate((414, 414, 1024, 1024)):
+            (self.folder / f"cpu{cpu}").mkdir()
+            (self.folder / f"cpu{cpu}" / "cpu_capacity").write_text(f"{capacity}\n")
+        (self.folder / "cpufreq").mkdir()
+        self.assertEqual(chain_cpu.topology(self.folder), {0: 414, 1: 414, 2: 1024, 3: 1024})
+        (self.folder / "cpu3" / "cpu_capacity").unlink()
+        self.assertEqual(chain_cpu.topology(self.folder), {})
+
+    def test_the_keys_of_the_settings(self):
+        config = self.config("source.1 = silence", "cpu_affinity = off", "cpu_affinity.1 = 0")
+        self.assertEqual(config.cpus("mux"), [])
+        if hasattr(os, "sched_getaffinity"):
+            self.assertEqual(config.cpus("encoder-1"), [0] if 0 in os.sched_getaffinity(0) else [])
+        with self.assertRaises(chain.ConfigError):
+            self.config("cpu_affinity = fast")
+        with self.assertRaises(chain.ConfigError):
+            self.config("cpu_affinity.99 = auto")
 
 
 def wav(path: Path, rate: int = 48000, channels: int = 2) -> None:

@@ -1,0 +1,105 @@
+{
+  "affinity": [
+    {
+      "name": "one kind of core: nothing is restricted",
+      "setting": "auto",
+      "capacities": {
+        "0": 1024,
+        "1": 1024,
+        "2": 1024,
+        "3": 1024
+      },
+      "cpus": []
+    },
+    {
+      "name": "four big and four little cores by capacity",
+      "setting": "auto",
+      "capacities": {
+        "0": 414,
+        "1": 414,
+        "2": 414,
+        "3": 414,
+        "4": 1024,
+        "5": 1024,
+        "6": 1024,
+        "7": 1024
+      },
+      "cpus": [
+        4,
+        5,
+        6,
+        7
+      ]
+    },
+    {
+      "name": "two clocks of big cores by highest frequency",
+      "setting": "auto",
+      "capacities": {
+        "0": 1800000,
+        "1": 1800000,
+        "2": 1800000,
+        "3": 1800000,
+        "4": 2400000,
+        "5": 2400000,
+        "6": 2304000,
+        "7": 2304000
+      },
+      "cpus": [
+        4,
+        5,
+        6,
+        7
+      ]
+    },
+    {
+      "name": "topology not known",
+      "setting": "auto",
+      "capacities": {},
+      "cpus": []
+    },
+    {
+      "name": "off",
+      "setting": "off",
+      "capacities": {
+        "0": 414,
+        "1": 414,
+        "2": 414,
+        "3": 414,
+        "4": 1024,
+        "5": 1024,
+        "6": 1024,
+        "7": 1024
+      },
+      "cpus": []
+    },
+    {
+      "name": "a list written by hand",
+      "setting": "1,4-6",
+      "capacities": {
+        "0": 414,
+        "1": 414,
+        "2": 414,
+        "3": 414,
+        "4": 1024,
+        "5": 1024,
+        "6": 1024,
+        "7": 1024
+      },
+      "cpus": [
+        1,
+        4,
+        5,
+        6
+      ]
+    }
+  ],
+  "refused_settings": [
+    "",
+    "on",
+    "4-",
+    "-1",
+    "7-4",
+    "0,,1",
+    "1024"
+  ]
+}

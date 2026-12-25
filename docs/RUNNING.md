@@ -144,6 +144,27 @@ python3 tools/synwave_chain.py --config docs/examples/chain.conf
 
 The programs have to be in the `PATH`, be named with `encoder_program` and `mux_program`, or be where the installer puts them: beside `synwave_chain.py` (`/opt/synwave/dab`) or in `/opt/synwave/encoder`. Each sub-channel takes `silence` (DAB+ super frames of silent audio with the dynamic label), `aac:INPUT` or `mp2:INPUT` (real audio, below), `external:FILE` (DAB+ from an encoder of your own, run by `synwave-encoderd`), `tcp:ADDRESS:PORT` or `udp:ADDRESS:PORT` (EDI from an encoder of your own that runs by itself), `zmq:ADDRESS:PORT` (the same over ZeroMQ), `file:PATH` (bytes already coded, DAB+ or Layer II) or `none`. `channel_mode.N` (`auto`, `mono`, `stereo`, `joint_stereo`, `dual_mono`, `parametric_stereo`) is handed to the `synwave-encoderd` of a `silence`, `aac:`, `mp2:` or `external:FILE` sub-channel; without it nothing is said, and two channels are coded apart. The encoder refuses what cannot be coded (`docs/SUPPORT_MATRIX.md` of SYNWAVE-ENCODER) and the chain does not start: DAB+ has no dual mono, parametric stereo needs `aac:`, and an external program takes only mono or stereo, which sets what it is fed. ETI and EDI go to the files and local network ports written with `mux.` keys.
 
+### Several multiplexes, and the cores they use
+
+Up to four multiplexes run at once, **one chain service for each**, with settings, folders and ports of its own. The first one is
+`synwave-chain` as above; the others are `synwave-chain@2` to `@4` (`tools/install_chain.sh --multiplexes 4` writes their settings, and each
+is off until it is enabled: `systemctl enable --now synwave-chain@2`).
+
+| Multiplex | Settings | Statistics | Encoder ports | EDI, ETI |
+|---|---|---|---|---|
+| 1 | `chain.conf` | `/run/synwave-chain/statistics.json` | 9500 + sub-channel | 9410, 9411 |
+| 2 | `chain-2.conf` | `/run/synwave-chain-2/statistics.json` | 9600 + sub-channel | 9412, 9413 |
+| 3 | `chain-3.conf` | `/run/synwave-chain-3/statistics.json` | 9700 + sub-channel | 9414, 9415 |
+| 4 | `chain-4.conf` | `/run/synwave-chain-4/statistics.json` | 9800 + sub-channel | 9416, 9417 |
+
+The multiplexer and each encoder are processes of their own. `cpu_affinity` says on which cores they run: `auto` (when not written) keeps them on
+the fast cores of a machine with two kinds, such as the four Cortex-A76 of an RK3588, and restricts nothing where all are alike, such as a CM5; `off`
+and a list such as `4-7` are the other values, and `cpu_affinity.mux` or `cpu_affinity.N` set one program apart. Linux only; no board with two kinds
+of core has been tried.
+
+`tests/load_full.py` runs four multiplexes and eight FM signal engines at once (simulation) and prints the CPU and memory they took. Its figures are
+those of the computer that runs it.
+
 ### Real audio: the `aac:` and `mp2:` sources
 
 `aac:` makes DAB+ (a `dab+` component), `mp2:` classic DAB (a `dab` component); both are coded by the encoders of SYNWAVE-ENCODER. None is on unless written: the example and the installer start with silence. HE-AAC, which DAB+ always uses at 48 kbit/s and below, may need a patent licence; obtaining any licence that applies is the responsibility of whoever uses it. It is enabled as shipped.
