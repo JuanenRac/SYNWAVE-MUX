@@ -35,6 +35,7 @@ constexpr std::size_t kFibsPerCif = 3;       // mode I
 constexpr std::size_t kCifsPerPeriod = 4;    // one mode I transmission frame, 96 ms
 constexpr std::size_t kFibsPerPeriod = kFibsPerCif * kCifsPerPeriod;
 constexpr unsigned kLabelPeriods = 10;       // labels and service information go out at least once in this many periods
+constexpr std::size_t kConfigurationPeriodsMax = 2;  // the configuration of a large multiplex goes out in two halves
 constexpr unsigned kDatabasePeriods = 104;   // service following databases at least once in this many (10 s)
 constexpr unsigned kAnnouncementBurst = 52;  // periods of the first 5 s of an announcement, sent in every one
 constexpr unsigned kAsctyDab = 0;            // DAB audio (ETSI TS 101 756, table 2a)
@@ -449,30 +450,24 @@ public:
         }
         Ensemble ensemble = wanted;
         assign_scids(ensemble);
-        std::vector<Bytes> mci = configuration(ensemble);
+        const std::vector<Bytes> mci = configuration(ensemble);
         std::vector<Item> items = rotating(ensemble);
-        std::array<Bytes, kFibsPerPeriod> fibs;
-        if (!place(ensemble, 0, mci, fibs)) {
-            return "the multiplex configuration does not fit in 96 ms of FIC";
+        // The whole configuration in every period of 96 ms; a multiplex too large for that sends it in two halves, so
+        // the whole of it every 192 ms, which leaves room for the labels.
+        std::vector<std::vector<Bytes>> groups;
+        std::string refusal;
+        for (std::size_t parts = 1; parts <= kConfigurationPeriodsMax; ++parts) {
+            groups = split(mci, parts);
+            refusal = trial(ensemble, groups, items);
+            if (refusal.empty()) {
+                break;
+            }
         }
-        // A trial of the schedule, with FIG 0/10 once in kLabelPeriods.
-        std::vector<Item> trial = items;
-        for (long period = 0; period < 3L * kDatabasePeriods; ++period) {
-            std::array<Bytes, kFibsPerPeriod> used = fibs;
-            if (ensemble.date_time && period % kLabelPeriods == 0 && !fill(used, {fig_0_10(DateTime())})) {
-                return "the multiplex configuration does not fit in 96 ms of FIC";
-            }
-            schedule(used, trial, period);
-            for (const Item& item : trial) {
-                if (period - item.last >= static_cast<long>(item.every)) {
-                    return item.every == kLabelPeriods
-                               ? "the labels do not fit in the FIC at one repetition per second"
-                               : "the service following information does not fit in the FIC at one repetition in 10 s";
-                }
-            }
+        if (!refusal.empty()) {
+            return refusal;
         }
         ensemble_ = std::move(ensemble);
-        mci_ = std::move(mci);
+        mci_ = std::move(groups);
         items_ = std::move(items);
         cif_count_ = 0;
         periods_ = 0;
@@ -520,6 +515,9 @@ public:
     }
 
     unsigned cif_count() const { return cif_count_; }
+
+    // In how many periods of 96 ms the whole configuration goes out: 1, or 2 for a large multiplex.
+    std::size_t configuration_periods() const { return mci_.size(); }
 
     // The configured ensemble, with the identifiers given to its packet components.
     const Ensemble& ensemble() const { return ensemble_; }
@@ -608,6 +606,47 @@ private:
             }
         }
         return mci;
+    }
+
+    // The configuration in `parts` groups of about the same size, in order.
+    static std::vector<std::vector<Bytes>> split(const std::vector<Bytes>& mci, std::size_t parts) {
+        std::size_t total = 0;
+        for (const Bytes& figure : mci) {
+            total += figure.size();
+        }
+        std::vector<std::vector<Bytes>> groups(parts);
+        std::size_t done = 0;
+        for (const Bytes& figure : mci) {
+            const std::size_t at = std::min(parts - 1, (done + figure.size() / 2) * parts / std::max<std::size_t>(total, 1));
+            groups[at].push_back(figure);
+            done += figure.size();
+        }
+        return groups;
+    }
+
+    // A trial of the schedule, with FIG 0/10 once in kLabelPeriods. An empty string when everything goes out in time.
+    static std::string trial(const Ensemble& e, const std::vector<std::vector<Bytes>>& groups, std::vector<Item> items) {
+        std::vector<std::array<Bytes, kFibsPerPeriod>> placed(groups.size());
+        for (std::size_t i = 0; i < groups.size(); ++i) {
+            if (!place(e, 0, groups[i], placed[i])) {
+                return "the multiplex configuration does not fit in 96 ms of FIC";
+            }
+        }
+        for (long period = 0; period < 3L * kDatabasePeriods; ++period) {
+            std::array<Bytes, kFibsPerPeriod> used = placed[static_cast<std::size_t>(period) % groups.size()];
+            if (e.date_time && period % kLabelPeriods == 0 && !fill(used, {fig_0_10(DateTime())})) {
+                return "the multiplex configuration does not fit in 96 ms of FIC";
+            }
+            schedule(used, items, period);
+            for (const Item& item : items) {
+                if (period - item.last >= static_cast<long>(item.every)) {
+                    return item.every == kLabelPeriods
+                               ? "the labels do not fit in the FIC at one repetition per second"
+                               : "the service following information does not fit in the FIC at one repetition in 10 s";
+                }
+            }
+        }
+        return std::string();
     }
 
     static std::vector<Item> rotating(const Ensemble& e) {
@@ -745,7 +784,7 @@ private:
     }
 
     void build_period() {
-        place(ensemble_, cif_count_, mci_, period_);
+        place(ensemble_, cif_count_, mci_[periods_ % mci_.size()], period_);
         const long now = static_cast<long>(periods_);
         std::vector<Switching> announced;
         for (const Announcement& a : active_) {
@@ -769,7 +808,7 @@ private:
     }
 
     Ensemble ensemble_;
-    std::vector<Bytes> mci_;
+    std::vector<std::vector<Bytes>> mci_;  // one group for each period, in turn
     std::vector<Item> items_;
     std::array<Bytes, kFibsPerPeriod> period_;
     unsigned cif_count_ = 0;

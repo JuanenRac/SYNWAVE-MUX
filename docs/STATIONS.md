@@ -113,7 +113,7 @@ Spanish), `sid` (four hexadecimal digits), `codec` (`dab+`, or `dab` for MPEG-1 
 `protection` (1 to 4, 1 the strongest, 3 as shipped), `loudness`, `enabled`, `logo_from_stream`, `sbr` (false),\n[`channel_mode`](#channel-mode) (`stereo`) and [`external_encoder`](#an-external-encoder) (empty: off) and
 [`tls_verify`](#certificates-of-https-addresses) (true).
 DAB (MPEG Layer II) stations take unequal error protection 1 to 4 (112 kbit/s has no level 1), with the capacity units of the standard's table. For DAB+, capacity units for each 8 kbit/s: 12, 8, 6 or 4 with 1-A to 4-A, of 864. With 3-A a station of 96 kbit/s takes 72, so
-twelve fit. DAB (Layer II, stereo) takes 64, 96, 112, 128, 160 or 192 kbit/s and has no SBR.
+twelve fit. A multiplex takes at most 32 stations: 24 fit at 48 kbit/s and 32 at 32 kbit/s (3-A). DAB (Layer II, stereo) takes 64, 96, 112, 128, 160 or 192 kbit/s and has no SBR.
 
 A refused request answers 400 with `field`, `code`, `params` and `message`.
 

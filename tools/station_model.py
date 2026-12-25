@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 import chain_network
 
-MAX_STATIONS = 16
+MAX_STATIONS = 32  # the design load; what fits also depends on the capacity units
 CAPACITY_UNITS = 864
 CODECS = ("dab+", "dab")
 # AAC has parametric stereo and no joint or dual mono; MPEG Layer II the other way round.

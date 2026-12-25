@@ -38,6 +38,21 @@ Ensemble many(unsigned services) {
     return e;
 }
 
+// The design load: services with a label, a programme type, a language and a slideshow each.
+Ensemble loaded(unsigned services, unsigned bitrate_kbps) {
+    Ensemble e = many(services);
+    for (unsigned i = 0; i < services; ++i) {
+        e.sub_channels[i].bitrate_kbps = bitrate_kbps;
+        e.sub_channels[i].level = 3;
+        e.services[i].label = "Service Name " + std::to_string(100 + i);
+        e.services[i].short_label = "Serv";
+        e.services[i].language = 0x0A;
+        e.services[i].programme_type = 10;
+        e.services[i].slideshow = true;
+    }
+    return e;
+}
+
 }  // namespace
 
 int main() {
@@ -125,12 +140,38 @@ int main() {
     }
     CHECK(labelled.size() == 21);
 
+    // 24 services of 48 kbit/s and 32 of 32 kbit/s (3-A) fill their capacity units, and the FIC carries their service
+    // information with every label in time.
+    for (const Ensemble& full : {loaded(24, 48), loaded(32, 32)}) {
+        CHECK(validate(full).empty());
+        CHECK(carousel.configure(full).empty());
+        CHECK(carousel.configuration_periods() == 2);
+        labelled.clear();
+        for (unsigned cif = 0; cif < 4 * kLabelPeriods; ++cif) {
+            CHECK(carousel.next(fic));
+            for (std::size_t i = 0; i < kFibsPerCif; ++i) {
+                CHECK(read_fib(fic.data() + i * kFibBytes, figs));
+                for (const Fig& f : figs) {
+                    if (f.type == 1) {
+                        labelled.insert((static_cast<unsigned>(f.data[1]) << 8) | f.data[2]);
+                    }
+                }
+            }
+        }
+        CHECK(labelled.size() == full.services.size() + 1);
+    }
+    CHECK(!validate(loaded(32, 40)).empty());  // more than 864 capacity units
+
+    // A small multiplex keeps the whole configuration in every period.
+    CHECK(carousel.configure(e).empty() && carousel.configuration_periods() == 1);
+
     // Refusals, and a refused ensemble leaves the carousel as it was.
     Ensemble bad = e;
     bad.eid = 0;
     CHECK(!carousel.configure(bad).empty());
     CHECK(carousel.next(fic));
-    CHECK(carousel.configure(many(40)) == "the multiplex configuration does not fit in 96 ms of FIC");
+    CHECK(carousel.configure(many(48)) == "the labels do not fit in the FIC at one repetition per second");
+    CHECK(carousel.configure(many(63)) == "the multiplex configuration does not fit in 96 ms of FIC");
     bad = e;
     bad.label = "Cash {";
     CHECK(!validate(bad).empty());
