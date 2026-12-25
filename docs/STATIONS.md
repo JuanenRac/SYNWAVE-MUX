@@ -34,7 +34,8 @@ address too.
 
 **HLS over https is admitted with a warning:** only the certificate of the address that is written (and of its
 redirections) is checked, not that of the further addresses the playlist names (other playlists, segments). `GET /status`
-says for each station in `tls` what is checked: `verified`, `address_only` (HLS), `off` or `none` (no `https` address).
+says for each station in `tls` what is checked: `verified`, `address_only` (HLS), `off` or `none` (no `https` address), and
+`tls_switch: true` that stations take `tls_verify`.
 
 ## When a source fails
 

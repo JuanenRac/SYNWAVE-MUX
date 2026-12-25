@@ -951,6 +951,7 @@ class Service:
                     # Software on this computer with real audio; there is no radio output.
                     "on_air_rf": False, "channel": self.config["channel"], "encoder": self.config["encoder"],
                     "sbr_available": sbr_available(self.config),
+                    "tls_switch": True,  # each station takes tls_verify
                     **({"channel_modes": channel_modes(self.config)} if channel_modes(self.config) else {}),
                     "external_inputs": list(model.EXTERNAL_KINDS), "network": self.store.network, "outputs": self.outputs(),
                     "ensemble": self.naming(), "mode": "I", "output": self.store.output,
