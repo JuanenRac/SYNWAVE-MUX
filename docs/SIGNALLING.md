@@ -2,6 +2,14 @@
 
 What `multiplex.conf` can put in the Fast Information Channel, after ETSI EN 300 401, ETSI TS 101 756 and ETSI TS 103 176. The files are UTF-8. A complete example is `examples/multiplex_signalling.conf`. It makes bytes on a computer: nothing has been transmitted or received, and no receiver has been tried.
 
+## Large multiplexes
+
+The FIC of mode I holds 360 bytes of information in 96 ms. A multiplex of up to about 20 services sends its whole
+configuration (FIG 0/1, 0/2 and the rest of it) in every 96 ms. A larger one that leaves no room for the labels once per
+second sends it in two halves, the whole of it every 192 ms; FIG 0/0 stays in every 96 ms. The design load of 24 to 32
+services with labels, programme type, language and slideshow fits this way. It has been checked with the software of this
+project, not with a DAB+ receiver.
+
 ## Sections and keys
 
 | Section | Keys | FIG |

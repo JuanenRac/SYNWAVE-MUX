@@ -75,6 +75,20 @@ class Model(unittest.TestCase):
             with self.assertRaises(KeyError):
                 store.remove(9)
 
+    def test_the_design_load_of_24_and_32_stations_fits_and_one_more_does_not(self):
+        for count, bitrate in ((24, 48), (32, 32)):
+            with tempfile.TemporaryDirectory() as folder:
+                store = model.Store(Path(folder) / "stations.json")
+                for number in range(count):
+                    store.add({"name": f"S{number}", "url": "http://example.org/x", "bitrate_kbps": bitrate})
+                self.assertLessEqual(model.capacity(store.stations), 864)
+                text = model.multiplex_text({"id": "E5F0", "label": "Load", "short_label": "Load", "ecc": "E2",
+                                             "lto_half_hours": 0}, store.stations)
+                self.assertEqual(text.count("[service "), count)
+                with self.assertRaises(model.StationError) as raised:
+                    store.add({"name": "More", "url": "http://example.org/x", "bitrate_kbps": bitrate})
+                self.assertEqual(raised.exception.code, "too_many" if count == 32 else "capacity")
+
     def test_ten_stations_of_96_kbit_fit_and_thirteen_do_not(self):
         with tempfile.TemporaryDirectory() as folder:
             store = model.Store(Path(folder) / "stations.json")

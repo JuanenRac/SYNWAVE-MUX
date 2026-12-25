@@ -10,6 +10,9 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- A multiplex of 24 to 32 services can be configured: when the configuration and the labels do not fit in the FIC together, the configuration goes out every 192 ms instead of every 96 ms. Before, 24 services with slideshow and more than 25 without were refused. Smaller multiplexes are unchanged.
+- Streaming stations: up to 32 stations of one multiplex (16 before).
+- `tests/load_full.py` measures the design load of 24 services at 48 kbit/s for each of four multiplexes and eight FM signal engines.
 - Streaming stations: the certificate of `https` addresses has to be good, with a switch for each station (`tls_verify`, on as shipped), the alarm `CERTIFICATE` and `tls` in the status. Before, an address whose certificate failed was still read by ffmpeg without the check. HLS over https is admitted with a warning: only the written address is checked (also said by the chain service in its log).
 
 ## [0.0.6] - Four DAB multiplexes at once, real audio sources and network inputs and outputs
