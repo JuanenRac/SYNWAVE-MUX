@@ -33,7 +33,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import chain_audio  # noqa: E402
+import chain_audio
+import chain_cpu  # noqa: E402
 import chain_network  # noqa: E402
 
 SCHEMA_VERSION = "1.3"
@@ -140,6 +141,7 @@ class Config:
         self.audio_dir = None  # the only folder a file: or sdp: source of the apply file is read from
         self.chosen = sources_override  # the sources of the apply file, which take the place of those of this file
         self.mux_settings: dict = {}
+        self.affinity: dict = {}  # "" (every program), "mux" or a sub-channel: auto, off or a list
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as error:
@@ -194,6 +196,12 @@ class Config:
                     self.slides_dirs[ident] = self.input_path(value)
                 else:
                     self.sources[ident] = self.source(where, value)
+            elif name == "cpu_affinity" and value and (not dot or rest == "mux" or (rest.isdigit() and int(rest) <= 63)):
+                try:
+                    chain_cpu.affinity_cpus(value, {})
+                except ValueError as error:
+                    raise ConfigError(where + str(error)) from error
+                self.affinity[int(rest) if rest.isdigit() else rest] = value
             elif name == "mux" and dot and rest:
                 if rest in MANAGED_MUX_KEYS or rest.startswith(("input.", "input2.")):
                     raise ConfigError(where + key + " is set by this service")
@@ -327,6 +335,12 @@ class Config:
             if kind == "zmq" and not zmq_on:
                 raise ConfigError(f"source.{ident}: ZeroMQ is off; set mux.zmq_enabled = on")
 
+    def cpus(self, child: str) -> list:
+        """The cores of the program `child` ("mux" or "encoder-N"); empty: not restricted."""
+        ident = "mux" if child == "mux" else int(child.split("-")[1])
+        setting = self.affinity.get(ident, self.affinity.get("", "auto"))
+        return chain_cpu.usable(chain_cpu.affinity_cpus(setting, chain_cpu.topology() if setting == "auto" else {}))
+
     def encoder_ids(self) -> list:
         return sorted(ident for ident, (kind, _) in self.sources.items() if kind in CODED_SOURCES)
 
@@ -429,8 +443,9 @@ def read_status(path: Path):
 class Child:
     """One program under supervision. `now` is a steady clock in seconds."""
 
-    def __init__(self, name, program, settings, status, first_delay, longest_delay, stall_after):
+    def __init__(self, name, program, settings, status, first_delay, longest_delay, stall_after, cpus=()):
         self.name, self.program, self.settings, self.status_file = name, program, settings, status
+        self.cpus = list(cpus)  # kept on these cores; empty: not restricted
         self.first_delay, self.longest_delay, self.stall_after = first_delay, longest_delay, stall_after
         self.process = None
         self.delay = first_delay
@@ -453,8 +468,8 @@ class Child:
             pass
         try:
             self.process = subprocess.Popen(command(self.program) + ["--config", str(self.settings)],
-                                            start_new_session=True)
-        except OSError as error:
+                                            start_new_session=True, preexec_fn=chain_cpu.pin(self.cpus))
+        except (OSError, subprocess.SubprocessError) as error:
             print(f"synwave-chain: cannot start {self.name}: {error}", file=sys.stderr)
             self.ended(now, None)
             return
@@ -514,7 +529,8 @@ class Child:
         running = self.process is not None
         return {"name": self.name, "state": "running" if running else "waiting",
                 "pid": self.process.pid if running else None, "restarts": self.restarts, "stalls": self.stalls,
-                "last_exit": self.last_exit, "uptime_s": round(now - self.started, 1) if running else None}
+                "last_exit": self.last_exit, "uptime_s": round(now - self.started, 1) if running else None,
+                **({"cpus": self.cpus} if self.cpus else {})}
 
 
 class Chain:
@@ -523,7 +539,7 @@ class Chain:
         numbers = config.numbers
         self.children = [Child(name, program, settings, status, numbers["restart_delay_ms"] / 1000.0,
                                max(numbers["restart_max_delay_ms"], numbers["restart_delay_ms"]) / 1000.0,
-                               numbers["stall_timeout_ms"] / 1000.0)
+                               numbers["stall_timeout_ms"] / 1000.0, config.cpus(name))
                          for name, program, settings, status in write_settings(config, config.data_dir / "run")]
         self.began = time.monotonic()
         self.watches = {ident: chain_audio.Watch(ident, source, self.began)

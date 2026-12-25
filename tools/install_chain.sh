@@ -7,7 +7,10 @@
 # The DAB chain (synwave_chain.py, synwave-muxd and synwave-encoderd) on Debian or Raspberry Pi OS "trixie", x86-64 or
 # arm64 (Compute Module 5), in one step:
 #
-#   sudo sh tools/install_chain.sh [--encoder SYNWAVE-ENCODER] [--no-service]
+#   sudo sh tools/install_chain.sh [--encoder SYNWAVE-ENCODER] [--multiplexes N] [--no-service]
+#
+# --multiplexes N (1 to 4, 1 when left out) also writes the settings of further multiplexes, each with a service
+# synwave-chain@2 to @4 of its own. Every service stays off until it is enabled.
 #
 # It installs ffmpeg and alsa-utils for the aac: and mp2: sources, builds synwave-muxd from this folder and puts it with
 # the service scripts in /opt/synwave/dab, and builds synwave-encoderd into /opt/synwave/encoder, where the chain service
@@ -18,14 +21,17 @@ set -eu
 
 SERVICE=yes
 ENCODER_SOURCE=
+MULTIPLEXES=1
 while [ $# -gt 0 ]; do
     case "$1" in
         --no-service) SERVICE=no ;;
         --encoder) shift; ENCODER_SOURCE="${1:?--encoder needs a folder}" ;;
-        *) echo "usage: install_chain.sh [--encoder FOLDER] [--no-service]" >&2; exit 2 ;;
+        --multiplexes) shift; MULTIPLEXES="${1:?--multiplexes needs a number}" ;;
+        *) echo "usage: install_chain.sh [--encoder FOLDER] [--multiplexes N] [--no-service]" >&2; exit 2 ;;
     esac
     shift
 done
+case "$MULTIPLEXES" in 1|2|3|4) ;; *) echo "install_chain: --multiplexes is 1 to 4" >&2; exit 2 ;; esac
 SOURCE="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET=/opt/synwave/dab
 ENCODER=/opt/synwave/encoder
@@ -68,7 +74,7 @@ cmake --build "$BUILD/mux" --target synwave-muxd -j 2
 
 install -d -m 755 "$TARGET"
 install -m 755 "$BUILD/mux/synwave-muxd" "$TARGET/"
-for name in synwave_chain.py chain_audio.py chain_network.py; do
+for name in synwave_chain.py chain_audio.py chain_cpu.py chain_network.py; do
     install -m 644 "$SOURCE/tools/$name" "$TARGET/"
 done
 
@@ -102,10 +108,38 @@ fi
 
 python3 -B "$TARGET/synwave_chain.py" --config "$SETTINGS/chain.conf" --check || fail "the settings in $SETTINGS/chain.conf are refused"
 
+# Further multiplexes: settings, folders and ports of their own (the first one is left as it is).
+N=2
+while [ "$N" -le "$MULTIPLEXES" ]; do
+    STEP=$((N - 1))
+    if [ ! -f "$SETTINGS/chain-multiplex-$N.conf" ]; then
+        sed -e "s/^id = 4FFF$/id = 4FF$(printf '%X' $((15 - STEP)))/" -e "s/^label = SYNWAVE Lab$/label = SYNWAVE Lab $N/" \
+            "$SOURCE/docs/examples/multiplex.conf" > "$SETTINGS/chain-multiplex-$N.conf"
+        chmod 644 "$SETTINGS/chain-multiplex-$N.conf"
+    fi
+    if [ ! -f "$SETTINGS/chain-$N.conf" ]; then
+        cat > "$SETTINGS/chain-$N.conf" <<EOF
+# SYNWAVE DAB chain of multiplex $N (docs/RUNNING.md). Nothing is transmitted.
+multiplex_file = chain-multiplex-$N.conf
+data_dir = /var/lib/synwave-chain-$N
+statistics_file = /run/synwave-chain-$N/statistics.json
+encoder_port_base = $((9500 + STEP * 100))
+source.1 = silence
+source.5 = none
+mux.eti_tcp_listen = 127.0.0.1:$((9411 + STEP * 2))
+mux.edi_tcp_listen = 127.0.0.1:$((9410 + STEP * 2))
+EOF
+        chmod 644 "$SETTINGS/chain-$N.conf"
+    fi
+    python3 -B "$TARGET/synwave_chain.py" --config "$SETTINGS/chain-$N.conf" --check || fail "the settings in $SETTINGS/chain-$N.conf are refused"
+    N=$((N + 1))
+done
+
 if [ "$SERVICE" = yes ]; then
     install -m 644 "$SOURCE/docs/examples/synwave-chain.service" /etc/systemd/system/synwave-chain.service
+    install -m 644 "$SOURCE/docs/examples/synwave-chain@.service" "/etc/systemd/system/synwave-chain@.service"
     systemctl daemon-reload
-    systemctl try-restart synwave-chain.service || true
+    systemctl try-restart synwave-chain.service 'synwave-chain@*.service' || true
     echo "install_chain: done. The service is off unless you had enabled it: systemctl enable --now synwave-chain"
 else
     echo "install_chain: programs in $TARGET and $ENCODER, settings in $SETTINGS (no service)"

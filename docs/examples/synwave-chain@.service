@@ -1,0 +1,28 @@
+# systemd unit for a further DAB chain (multiplex 2, 3 or 4), beside synwave-chain.service of the first one. Instance N
+# reads /etc/synwave/chain-N.conf, where data_dir = /var/lib/synwave-chain-N and
+# statistics_file = /run/synwave-chain-N/statistics.json, with ports of its own (tools/install_chain.sh writes them).
+[Unit]
+Description=SYNWAVE DAB chain of multiplex %i (encoder and multiplexer)
+After=network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 /opt/synwave/dab/synwave_chain.py --config /etc/synwave/chain-%i.conf
+Restart=always
+RestartSec=2
+WatchdogSec=30
+TimeoutStopSec=20
+DynamicUser=yes
+# For an alsa: source.
+SupplementaryGroups=audio
+StateDirectory=synwave-chain-%i
+StateDirectoryMode=0755
+RuntimeDirectory=synwave-chain-%i
+RuntimeDirectoryMode=0755
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
