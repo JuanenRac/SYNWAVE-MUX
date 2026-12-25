@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.0.9] - Own loudness leveller and the full list of station languages
+
 ### Added
 
 - Streaming stations: our own loudness leveller, towards -23 LUFS with a true peak limit of -2 dBTP. It runs inside the service (the library `libsynwave-leveller.so`, built by the installer), looks 400 ms ahead, does not amplify silence and takes a small part of the processor time of the loudnorm filter of ffmpeg.
