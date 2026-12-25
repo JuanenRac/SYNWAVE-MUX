@@ -36,8 +36,10 @@ DEFAULT_BITRATE = 96
 TEXT_MAX = 128  # bytes of the dynamic label
 FIELDS = ("name", "label", "short_label", "url", "backup_url", "fallback_file", "text", "genre", "language", "sid",
           "bitrate_kbps", "loudness", "enabled", "logo_from_stream", "sbr", "codec", "protection", "channel_mode",
-          "external_encoder", "tls_verify", "encoder")
+          "external_encoder", "tls_verify", "encoder", "psy_model")
 ENCODERS = ("synwave", "odr")  # what a station may ask for; "" is the general choice of the service
+PSY_MODELS = ("improved", "classic", "tuned")  # of synwave-encoder; "" is its own choice, ODR-AudioEnc takes none
+ODR_MONO_MAX = 144  # DAB+ in mono above this bit rate ends ODR-AudioEnc with an assertion of its library
 ENSEMBLE_FIELDS = ("label", "short_label", "id", "ecc")
 
 
@@ -146,6 +148,9 @@ def station(data: dict, ident: int) -> dict:
     encoder = data.get("encoder", "")
     if encoder != "" and encoder not in ENCODERS:
         raise StationError("encoder", "empty (the general one), synwave or odr", "encoder")
+    psy = data.get("psy_model", "")
+    if psy != "" and psy not in PSY_MODELS:
+        raise StationError("psy_model", "empty, improved, classic or tuned", "psy_model")
     if not url and not fallback and not external:
         raise StationError("url", "an address or a fallback file is required", "no_source")
     sid = _text(data, "sid", 8).upper() or f"E{0x501 + ident:03X}"
@@ -173,7 +178,7 @@ def station(data: dict, ident: int) -> dict:
             "loudness": _flag(data, "loudness", True), "enabled": _flag(data, "enabled", True),
             "logo_from_stream": _flag(data, "logo_from_stream", True), "sbr": _flag(data, "sbr", False),
             "codec": codec, "protection": protection, "channel_mode": mode, "external_encoder": external,
-            "tls_verify": _flag(data, "tls_verify", True), "encoder": encoder}
+            "tls_verify": _flag(data, "tls_verify", True), "encoder": encoder, "psy_model": psy}
 
 
 def tls_state(item: dict, hls: bool = False) -> str:

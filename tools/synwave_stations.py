@@ -338,6 +338,8 @@ def native_settings(config: dict, item: dict) -> str:
               f"edi_connect = 127.0.0.1:{port}", "pad_file = pad.conf", "dls_file = dls.txt", "slides_dir = slides",
               "slide_seconds = 10", "state_file = mot.state", "status_file = encoder.json", "status_interval_ms = 1000",
               "pace = realtime"]
+    if item.get("psy_model"):
+        lines.append(f"psy_model = {item['psy_model']}")
     return "\n".join(lines) + "\n"
 
 
@@ -356,6 +358,26 @@ def asks_sbr(item: dict) -> bool:
     itself the encoder would add parametric stereo, which is only ever used when a person chose it."""
     return item["codec"] == "dab+" and (bool(item["sbr"]) or item["channel_mode"] == "parametric_stereo"
                                         or item["bitrate_kbps"] <= SBR_ALWAYS_MAX)
+
+
+def capabilities(installed_now: dict, general: str) -> list:
+    """What each of the two encoders can be told by this service: the codings, their channel modes with the bit rates of
+    each, and its own options. A client offers what is listed for the encoder of the station."""
+    found = []
+    for ident, name in (("synwave", "SYNWAVE-ENCODER"), ("odr", "ODR-AudioEnc")):
+        codecs = {}
+        for codec, modes in model.CHANNEL_MODES.items():
+            rates = model.BITRATES if codec == "dab+" else model.MP2_BITRATES
+            most = {"mono": model.ODR_MONO_MAX} if ident == "odr" and codec == "dab+" else {}
+            codecs[codec] = {"sample_rates_hz": [48000],
+                             "channel_modes": {mode: [r for r in rates if r <= most.get(mode, r)] for mode in modes}}
+        codecs["dab+"]["sbr"] = {"selectable": True, "always_up_to_kbps": SBR_ALWAYS_MAX,
+                                 **({"automatic_up_to_kbps": SBR_AUTO_MAX} if ident == "synwave" else {})}
+        options = [{"field": "psy_model", "values": list(model.PSY_MODELS), "default": "",
+                    "codecs": list(model.CHANNEL_MODES)}] if ident == "synwave" else []
+        found.append({"id": ident, "name": name, "installed": bool(installed_now.get(ident)), "default": ident == general,
+                      "codecs": codecs, "options": options})
+    return found
 
 
 def channel_modes(config: dict) -> dict:
@@ -743,6 +765,12 @@ class Service:
         if mode not in (None, "stereo") and mode != before.get("channel_mode"):
             if mode not in channel_modes(self.general()).get(codec, []):
                 raise model.StationError("channel_mode", "the encoder of this service does not take it", "channel_mode")
+        entry = {**before, **data}
+        if (set(data) & {"encoder", "codec", "channel_mode", "bitrate_kbps"} and entry.get("codec", "dab+") == "dab+"
+                and entry.get("channel_mode") == "mono" and str(entry.get("bitrate_kbps", "")).isdigit()
+                and int(entry["bitrate_kbps"]) > model.ODR_MONO_MAX
+                and (entry.get("encoder") or self.general()["encoder"]) == "odr"):
+            raise model.StationError("bitrate_kbps", "ODR-AudioEnc takes DAB+ in mono up to 144 kbit/s", "bitrate")
         external = data.get("external_encoder")
         if isinstance(external, str) and external.strip():
             kind, _, port = external.strip().rpartition(":")
@@ -1165,6 +1193,7 @@ class Service:
                     # Software on this computer with real audio; there is no radio output.
                     "on_air_rf": False, "channel": self.config["channel"],
                     "encoder": self.store.encoder or self.config["encoder"], "encoders": self.available,
+                    "encoder_capabilities": capabilities(self.available, self.store.encoder or self.config["encoder"]),
                     "sbr_available": sbr_available(self.general()),
                     "tls_switch": True,  # each station takes tls_verify
                     **({"channel_modes": channel_modes(self.general())} if channel_modes(self.general()) else {}),

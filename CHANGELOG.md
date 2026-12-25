@@ -6,6 +6,9 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- The status of the stations service lists in `encoder_capabilities` what each encoder takes: codings, channel modes, bit rates and its own options.
+- A station may set `psy_model` (`improved`, `classic` or `tuned`) for synwave-encoder.
+- DAB+ in mono above 144 kbit/s is refused when the station is coded by ODR-AudioEnc, which ends with an error there.
 - Streaming stations: `encoder = synwave`, the encoder of SYNWAVE-ENCODER; a station may ask for `synwave` or `odr` (field `encoder`), `PUT /encoder` changes the general one, and with `encoder_fallback` ODR-AudioEnc takes over when ours is missing or keeps failing (alarm `ENCODER_FALLBACK`, `encoder_in_use` in the status).
 - Streaming stations installer: builds `synwave-encoderd`; `--encoder FOLDER` and `--no-odr`.
 - Chain service: `psy_model`, `resample` and `input_rate` of a source, in the settings and in an apply request, listed in `source_fields`.

@@ -30,7 +30,7 @@ A station can ask for `synwave` or `odr` with its field `encoder` (empty: the ge
 back to the settings file). With `encoder_fallback = on` (as shipped) a station whose encoder is ours goes over to
 ODR-AudioEnc when `synwave-encoderd` is not installed, or when it has ended or stood still three times in a row; the
 station then has the alarm `ENCODER_FALLBACK` with `reason` `not_installed` or `failed`, and `GET /status` says
-`encoder_in_use` for each station and `encoders` with what is installed. It stays on ODR-AudioEnc until the station or
+`encoder_in_use` for each station, `encoders` with what is installed and `encoder_capabilities`: for each encoder its codings, channel modes, bit rates and options. A station coded by synwave-encoder may set `psy_model` (`improved`, `classic` or `tuned`; empty: the encoder's own choice). DAB+ in mono above 144 kbit/s is only taken by synwave-encoder. It stays on ODR-AudioEnc until the station or
 the encoder is changed or the service starts again.
 
 Ours codes AAC LC, with SBR up to 80 kbit/s (as ODR-AudioEnc does by itself) and above that with `sbr = true`, parametric

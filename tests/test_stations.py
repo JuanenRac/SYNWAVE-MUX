@@ -974,5 +974,21 @@ class InstalledFiles(unittest.TestCase):
                         self.assertIn(f"{module}.py", copied, f"{installer}: {name} imports {module}")
 
 
+class Capabilities(unittest.TestCase):
+    def test_what_each_encoder_takes_and_the_model_of_ours(self):
+        ours, odr = stations.capabilities({"synwave": True, "odr": False}, "synwave")
+        self.assertEqual((ours["id"], ours["installed"], ours["default"]), ("synwave", True, True))
+        self.assertEqual((odr["id"], odr["installed"], odr["default"]), ("odr", False, False))
+        self.assertEqual(max(ours["codecs"]["dab+"]["channel_modes"]["mono"]), 192)
+        self.assertEqual(max(odr["codecs"]["dab+"]["channel_modes"]["mono"]), 144)
+        self.assertEqual([option["field"] for option in ours["options"]], ["psy_model"])
+        self.assertEqual(odr["options"], [])
+        item = model.station({"name": "One", "url": "http://example.org/1", "psy_model": "tuned"}, 1)
+        self.assertIn("psy_model = tuned\n", stations.native_settings(stations.DEFAULTS, item))
+        self.assertNotIn("psy_model", stations.native_settings(stations.DEFAULTS, {**item, "psy_model": ""}))
+        with self.assertRaises(model.StationError):
+            model.station({"name": "One", "url": "http://example.org/1", "psy_model": "other"}, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
