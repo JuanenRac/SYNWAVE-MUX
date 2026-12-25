@@ -4,7 +4,7 @@
 # GPL-3.0-or-later - see LICENSE
 # =============================================================================
 cmake_minimum_required(VERSION 3.22)
-project(synwave_mux VERSION 0.0.7 LANGUAGES CXX)
+project(synwave_mux VERSION 0.0.8 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
