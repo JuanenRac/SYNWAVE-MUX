@@ -19,6 +19,7 @@ import io
 import json
 import os
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -156,6 +157,49 @@ def check_channel_modes() -> None:
         if found != expected:
             fail(f"{codec} {mode} {bitrate} kbit/s: the header says {found}, expected {expected}")
         print(f"channel mode {codec} {mode} {bitrate} kbit/s: {found}")
+
+
+def check_certificates(token: str, folder: Path) -> None:
+    """https with a certificate that nobody signed, as a stream and as an HLS list read by the real ffmpeg: silent with
+    the check on, heard with the switch of the station off."""
+    from functools import partial
+    from http.server import SimpleHTTPRequestHandler
+
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=127.0.0.1",
+                    "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", str(folder / "key.pem"), "-out",
+                    str(folder / "cert.pem")], check=True, capture_output=True)
+    web = folder / "web"
+    web.mkdir()
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(folder / "tone1.mp3"), "-c:a", "aac", "-f", "hls",
+                    "-hls_time", "2", "-hls_playlist_type", "vod", str(web / "list.m3u8")], check=True)
+    (web / "tone.mp3").write_bytes((folder / "tone1.mp3").read_bytes())
+
+    class Files(SimpleHTTPRequestHandler):
+        def log_message(self, *args) -> None:
+            pass
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(folder / "cert.pem", folder / "key.pem")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Files, directory=str(web)))
+    server.daemon_threads = True
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    server.handle_error = lambda *args: None
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"https://127.0.0.1:{server.server_port}"
+    try:
+        for name, state in (("tone.mp3", "off"), ("list.m3u8", "off")):
+            call("POST", "/preview", {"url": f"{base}/{name}"}, token=token)
+            wait_for(token, lambda r: r["preview"] and r["preview"]["certificate_refused"]
+                     and r["preview"]["on_air"] == "silence", f"{name}: a bad certificate was not refused")
+            call("POST", "/preview", {"url": f"{base}/{name}", "tls_verify": False}, token=token)
+            wait_for(token, lambda r: r["preview"] and r["preview"]["tls"] == state and r["preview"]["levels"]
+                     and r["preview"]["levels"]["peak_l"] > -40, f"{name}: not heard with the check off")
+        call("POST", "/preview", {}, token=token)
+        print("https: a bad certificate is refused; with the switch of the station off the stream and HLS are heard")
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def check_external_and_network(token: str, folder: Path) -> None:
@@ -354,6 +398,7 @@ def main() -> None:
         wait_for(token, lambda r: all_on_air(r) and r["setup"] == {"name": "Bench", "modified": False},
                  "the saved multiplex did not come back")
         print("ensemble, DAB station, order, save, stop, empty, preview, load and start")
+        check_certificates(token, folder)
         check_external_and_network(token, folder)
     finally:
         service.terminate()

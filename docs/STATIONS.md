@@ -24,6 +24,19 @@ silent with the alarm `BLOCKED`. The name is resolved once and the connection go
 ffmpeg, which reads HLS and odd servers, goes through a small proxy of the service on the loopback address that applies
 the same rule.
 
+## Certificates of https addresses
+
+The certificate of an `https` address has to be good: each station has its switch `tls_verify` (on as shipped, the same
+rule as `tls_verify.N` of the DAB chain). With it on, a certificate that is self-signed, expired or of another name gives
+silence and the alarm `CERTIFICATE`; the address is never read without the check instead. With `tls_verify: false` that
+station accepts any server that answers, also for its logo. The other stations are not affected. It covers the backup
+address too.
+
+**HLS over https is admitted with a warning:** only the certificate of the address that is written (and of its
+redirections) is checked, not that of the further addresses the playlist names (other playlists, segments). `GET /status`
+says for each station in `tls` what is checked: `verified`, `address_only` (HLS), `off` or `none` (no `https` address), and
+`tls_switch: true` that stations take `tls_verify`.
+
 ## When a source fails
 
 - The next source is taken at once (backup, then fallback file). When none sounds, silence goes out and all of them are
@@ -88,7 +101,7 @@ On the loopback address, every request with `Authorization: Bearer <token of tok
 | `POST /order` `{"ids": [...]}` | order of the services; every station once |
 | `POST /output` `{"running": true or false}` | start or stop the multiplexer and the encoders |
 | `POST /setups` `{"action": ..., "name": ...}` | `save`, `load`, `delete`, `duplicate` (with `to`) or `new` (empty); `overwrite` to replace |
-| `POST /preview` `{"url": ...}`, `{"station": N}` or `{}` | measure a stream for a minute without adding it, or stop |
+| `POST /preview` `{"url": ...}` (with `tls_verify` if wanted), `{"station": N}` or `{}` | measure a stream for a minute without adding it, or stop |
 | `PUT`, `GET`, `DELETE /stations/N/logo` | picture given by hand (PNG, JPEG, GIF or WebP) |
 | `GET /listen/N` | the audio of a station (0: the stream under test): 16 bit PCM, 48 kHz, stereo |
 | `POST /monitor` `{"station": N or null}` | play it on the audio output of this computer |
@@ -97,7 +110,8 @@ On the loopback address, every request with `Authorization: Bearer <token of tok
 A station has `name`, `label` (16 characters without accents), `short_label`, `url`, `backup_url`, `fallback_file` (a
 file name in `data_dir/media`), `text`, `genre` (programme type 0 to 31), `language` (code of ETSI TS 101 756, 10 is
 Spanish), `sid` (four hexadecimal digits), `codec` (`dab+`, or `dab` for MPEG-1 Layer II), `bitrate_kbps` (96),
-`protection` (1 to 4, 1 the strongest, 3 as shipped), `loudness`, `enabled`, `logo_from_stream`, `sbr` (false),\n[`channel_mode`](#channel-mode) (`stereo`) and [`external_encoder`](#an-external-encoder) (empty: off).
+`protection` (1 to 4, 1 the strongest, 3 as shipped), `loudness`, `enabled`, `logo_from_stream`, `sbr` (false),\n[`channel_mode`](#channel-mode) (`stereo`) and [`external_encoder`](#an-external-encoder) (empty: off) and
+[`tls_verify`](#certificates-of-https-addresses) (true).
 DAB (MPEG Layer II) stations take unequal error protection 1 to 4 (112 kbit/s has no level 1), with the capacity units of the standard's table. For DAB+, capacity units for each 8 kbit/s: 12, 8, 6 or 4 with 1-A to 4-A, of 864. With 3-A a station of 96 kbit/s takes 72, so
 twelve fit. DAB (Layer II, stereo) takes 64, 96, 112, 128, 160 or 192 kbit/s and has no SBR.
 
@@ -160,7 +174,8 @@ Writing them starts the multiplexer again. `GET /status` answers `network`, `ext
 every enabled UDP destination, separated by commas), each empty when not set.
 
 Alarms: `BACKUP`, `FILE` (another source is playing), `SILENCE` (nothing sounds), `DEAD_AIR` (the source sends silence),
-`ENCODER`, `MUX_INPUT`, `CHAIN`, `ZMQ_OFF`, `PORT_TAKEN` and `BLOCKED` (the address is not allowed).
+`ENCODER`, `MUX_INPUT`, `CHAIN`, `ZMQ_OFF`, `PORT_TAKEN`, `BLOCKED` (the address is not allowed) and `CERTIFICATE`
+(bad certificate of an `https` address).
 
 ## Long run
 

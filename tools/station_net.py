@@ -14,6 +14,7 @@ import ipaddress
 import select
 import socket
 import socketserver
+import ssl
 import threading
 import urllib.parse
 
@@ -81,7 +82,16 @@ class _Response(http.client.HTTPResponse):
         return super()._read_status()
 
 
-def _connection(parts, policy: Policy, timeout: float):
+def _unchecked_context() -> ssl.SSLContext:
+    """For a station whose certificate check the operator switched off: still TLS 1.2 or newer, any certificate."""
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context
+
+
+def _connection(parts, policy: Policy, timeout: float, verify: bool):
     secure = parts.scheme == "https"
     port = parts.port or (443 if secure else 80)
     base = http.client.HTTPSConnection if secure else http.client.HTTPConnection
@@ -92,7 +102,8 @@ def _connection(parts, policy: Policy, timeout: float):
         def connect(self):
             link = policy.connect(self.host, port, self.timeout)
             if secure:
-                link = self._context.wrap_socket(link, server_hostname=self.host)
+                context = self._context if verify else _unchecked_context()
+                link = context.wrap_socket(link, server_hostname=self.host)
             self.sock = link
 
     return Checked(parts.hostname, port, timeout=timeout)
@@ -110,11 +121,12 @@ def split(url: str):
     return parts
 
 
-def open_url(url: str, policy: Policy, headers: dict, timeout: float = 15.0):
-    """GET with every redirection checked like the first address. The answer has `url`, the address that gave it."""
+def open_url(url: str, policy: Policy, headers: dict, timeout: float = 15.0, verify: bool = True):
+    """GET with every redirection checked like the first address. The answer has `url`, the address that gave it.
+    With `verify` a bad certificate of an https address raises ssl.SSLCertVerificationError."""
     for _ in range(REDIRECTS_MAX + 1):
         parts = split(url)
-        link = _connection(parts, policy, timeout)
+        link = _connection(parts, policy, timeout, verify)
         path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
         # A title or a path written with other characters than ASCII is sent escaped.
         path = urllib.parse.quote(path, safe="/?&=%#:;,+@!$'()*[]~-._")

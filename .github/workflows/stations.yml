@@ -52,5 +52,6 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work debian:trixie bash -c '
             set -e
             sh tools/install_stations.sh --no-service
+            apt-get install -y --no-install-recommends openssl
             python3 tests/e2e_stations.py --muxd /opt/synwave/dab/synwave-muxd --tools chain-deps/tools/src
           '

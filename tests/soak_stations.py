@@ -300,6 +300,7 @@ def main() -> None:
             9: f"{base}/silent", 10: f"{base}/old"}
     entries = [{"id": n, "name": f"Soak Radio {n}", "url": url, "bitrate_kbps": 48 if n == 2 else 96, "sbr": n == 2}
                for n, url in urls.items()]
+    entries[4]["tls_verify"] = False  # the HTTPS server of this test signs its own certificate
     entries[8]["backup_url"] = f"{base}/to-inside"
     entries[9]["fallback_file"] = "reserve.mp3"
     (folder / "seed.json").write_text(json.dumps({"stations": entries}), encoding="utf-8")

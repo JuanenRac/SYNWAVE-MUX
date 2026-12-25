@@ -177,7 +177,7 @@ those of the computer that runs it.
 | `aac:alsa:DEVICE` | A sound card or USB input (`arecord -L` lists them; `plughw:` converts to 48 kHz stereo) |
 | `aac:sdp:FILE`, `aac:rtp:ADDRESS:PORT` | An AES67 stream, or RTP with 16-bit stereo PCM at 48 kHz |
 
-A server whose certificate is self-signed, expired or of another name gives no audio (`no_audio`). Add its authority to the system, or write `tls_verify.N = off` for that source alone, which accepts any server that answers. One limit of ffmpeg: in an HLS playlist the address that is written is checked, the further addresses that the playlist names (other playlists, segments) are not.
+A server whose certificate is self-signed, expired or of another name gives no audio (`no_audio`). Add its authority to the system, or write `tls_verify.N = off` for that source alone, which accepts any server that answers. An HLS playlist over https is admitted with a warning (in the log and in the interfaces): the address that is written is checked, the further addresses that the playlist names (other playlists, segments) are not, a limit of ffmpeg.
 
 The same inputs work with `mp2:`. An address with a user name or password is not taken. `pad_file.N` and `slides_dir.N` add the label and the slideshow; `sbr.N = on` uses HE-AAC above 48 kbit/s; `silence_after_s.N` sets when a quiet input is told.
 

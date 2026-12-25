@@ -36,7 +36,7 @@ DEFAULT_BITRATE = 96
 TEXT_MAX = 128  # bytes of the dynamic label
 FIELDS = ("name", "label", "short_label", "url", "backup_url", "fallback_file", "text", "genre", "language", "sid",
           "bitrate_kbps", "loudness", "enabled", "logo_from_stream", "sbr", "codec", "protection", "channel_mode",
-          "external_encoder")
+          "external_encoder", "tls_verify")
 ENSEMBLE_FIELDS = ("label", "short_label", "id", "ecc")
 
 
@@ -168,7 +168,21 @@ def station(data: dict, ident: int) -> dict:
             "language": _number(data, "language", 0, 127, 0x0A), "sid": sid, "bitrate_kbps": bitrate,
             "loudness": _flag(data, "loudness", True), "enabled": _flag(data, "enabled", True),
             "logo_from_stream": _flag(data, "logo_from_stream", True), "sbr": _flag(data, "sbr", False),
-            "codec": codec, "protection": protection, "channel_mode": mode, "external_encoder": external}
+            "codec": codec, "protection": protection, "channel_mode": mode, "external_encoder": external,
+            "tls_verify": _flag(data, "tls_verify", True)}
+
+
+def tls_state(item: dict, hls: bool = False) -> str:
+    """What the certificate check of a station covers: "none" (no https address), "verified", "address_only" (HLS: the
+    written address is checked, the addresses the playlist names are not) or "off" (any certificate is accepted)."""
+    secure = [url for url in (item.get("url", ""), item.get("backup_url", "")) if url.lower().startswith("https://")]
+    if item.get("external_encoder") or not secure:
+        return "none"
+    if not item.get("tls_verify", True):
+        return "off"
+    if hls or any(urlsplit(url).path.lower().endswith(".m3u8") for url in secure):
+        return "address_only"
+    return "verified"
 
 
 def ensemble(data: dict) -> dict:
