@@ -270,6 +270,52 @@ class AudioSourceTest(Bench):
         self.assertIn("dab_input = alsa:plughw:1,0\n", self.encoder("source.1 = aac:alsa:plughw:1,0"))
         self.assertIn("dab_input = rtp:239.1.1.1:5004\n", self.encoder("source.1 = aac:rtp:239.1.1.1:5004"))
 
+    def test_the_model_and_the_conversion_of_a_file(self):
+        text = self.encoder("source.1 = aac:file:other.wav", "resample.1 = on", "psy_model.1 = tuned")
+        for line in (f"dab_input = file:{self.folder / 'other.wav'}\n", "dab_input_resample = on\n", "psy_model = tuned\n"):
+            self.assertIn(line, text)
+        self.assertNotIn("command:", text)
+        (self.folder / "tape.raw").write_bytes(bytes(400))
+        config = self.config("source.1 = aac:file:tape.raw", "resample.1 = on", "input_rate.1 = 44100")
+        text = config.encoder_text(1, self.folder / "run")
+        for line in ("dab_input_rate = 44100\n", "dab_input_resample = on\n", "dab_input_format = s16\n"):
+            self.assertIn(line, text)
+        self.assertEqual((config.audio_settings()[0]["resample"], config.audio_settings()[0]["input_rate"]), (True, 44100))
+        for lines, words in ((("source.1 = silence", "psy_model.1 = tuned"), "goes with source"),
+                             (("source.1 = aac:http://a.example/b", "resample.1 = on"), "aac:file:"),
+                             (("source.1 = aac:file:other.wav", "resample.1 = on", "input_rate.1 = 44100"), "raw file"),
+                             (("source.1 = aac:file:tape.raw", "input_rate.1 = 44100"), "raw file"),
+                             (("source.1 = aac:file:tape.raw", "psy_model.1 = best"), "is one of")):
+            with self.subTest(lines=lines), self.assertRaisesRegex(chain.ConfigError, words):
+                self.config(*lines)
+
+    def test_the_fields_a_request_may_carry(self):
+        good = {"subchannel": 1, "codec": "aac", "input": "file:tape.raw", "psy_model": "classic", "resample": True,
+                "input_rate": 32000}
+        self.assertEqual(chain.chain_audio.parse_chosen([good]), [good])
+        for change in ({"psy_model": "best"}, {"resample": "on"}, {"input_rate": 100}, {"resample": False},
+                       {"input": "file:one.wav"}, {"input": "https://radio.example/a"}):
+            with self.subTest(change=change), self.assertRaises(chain.chain_audio.AudioError):
+                chain.chain_audio.parse_chosen([{**good, **change}])
+        self.assertEqual(tuple(chain.chain_audio.OPTIONAL_FIELDS), ("psy_model", "resample", "input_rate"))
+
+    def test_the_meters_are_written_apart_and_more_often(self):
+        config = self.config("source.1 = aac:file:native.wav")
+        text = config.encoder_text(1, self.folder / "run")
+        self.assertIn(f"levels_file = {self.folder / 'out' / 'statistics_levels_1.json'}\n", text)
+        self.assertIn("levels_interval_ms = 100\n", text)
+        self.running = chain.Chain(config)
+        self.assertEqual(self.running.publish_ms(), 100)
+        self.assertEqual(self.running.statistics()["levels_interval_ms"], 100)
+        (self.folder / "out").mkdir(exist_ok=True)
+        config.levels_file(1).write_text('{"dab":{"silent":false,"peak_dbfs":[-6.0,-6.0]}}', encoding="utf-8")
+        self.assertEqual(self.running.fresh_level(1)["peak_dbfs"], [-6.0, -6.0])
+        os.utime(config.levels_file(1), (1, 1))
+        self.assertIsNone(self.running.fresh_level(1))  # old: not believed
+        off = self.config("source.1 = aac:file:native.wav", "levels_interval_ms = 0")
+        self.assertNotIn("levels_file", off.encoder_text(1, self.folder / "run"))
+        self.assertEqual(chain.Chain(off).publish_ms(), 1000)
+
     def test_mp2_needs_a_dab_component(self):
         config = self.config("source.5 = mp2:file:native.wav", "channel_mode.5 = dual_mono")
         text = config.encoder_text(5, self.folder / "run")

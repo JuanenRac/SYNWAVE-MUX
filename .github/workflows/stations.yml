@@ -47,11 +47,19 @@ jobs:
           path: chain-deps/tools
           persist-credentials: false
 
+      - name: Check out SYNWAVE-ENCODER
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: JuanenRac/SYNWAVE-ENCODER
+          path: chain-deps/encoder
+          persist-credentials: false
+
       - name: Install and run in Debian trixie
         run: |
           docker run --rm -v "$PWD:/work" -w /work debian:trixie bash -c '
             set -e
-            sh tools/install_stations.sh --no-service
+            sh tools/install_stations.sh --encoder chain-deps/encoder --no-service
+            export PATH="/opt/synwave/encoder:$PATH"  # the tests run the services from this folder, not from /opt/synwave/dab
             apt-get install -y --no-install-recommends openssl
             python3 tests/e2e_stations.py --muxd /opt/synwave/dab/synwave-muxd --tools chain-deps/tools/src
           '

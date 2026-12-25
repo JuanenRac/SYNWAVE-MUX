@@ -4,8 +4,8 @@
 # Copyright (C) 2026 JuanenRac (Electro Hobby 3D) <electrohobby3d@gmail.com>
 # GPL-3.0-or-later - see LICENSE
 # =============================================================================
-"""Ten streaming stations end to end with the real programs on one Linux computer: ffmpeg, ODR-AudioEnc, ODR-PadEnc,
-synwave-muxd and the station service. The streams are tones of this test served on the loopback address with stream titles;
+"""Ten streaming stations end to end with the real programs on one Linux computer: ffmpeg, synwave-encoderd (ODR-AudioEnc
+and ODR-PadEnc for one station and for an external encoder), synwave-muxd and the station service. The streams are tones of this test served on the loopback address with stream titles;
 one is cut to see the backup address, the silence and the way back. The ETI is read back with SYNWAVE-TOOLS: every
 sub-channel, its DAB+ super frames, its label and a slide. No radio. The workflow `Stations` runs it:
 
@@ -137,7 +137,7 @@ def check_channel_modes() -> None:
     for codec, mode, bitrate, expected in cases:
         item = model.station({"name": "Mode", "url": "http://example.org/a", "codec": codec, "channel_mode": mode,
                               "bitrate_kbps": bitrate}, 1)
-        command = stations.encoder_commands(dict(stations.DEFAULTS), item, Path("."))[0]
+        command = stations.encoder_commands(dict(stations.DEFAULTS, encoder="odr"), item, Path("."))[0]
         for option in ("-e", "-p", "-P"):  # to a file and without programme data
             at = command.index(option)
             del command[at:at + 2]
@@ -273,7 +273,8 @@ def main() -> None:
                       "            break\n        out.write(piece)\n        out.flush()\n", encoding="utf-8")
     player.chmod(0o755)
     entries = [{"id": n, "name": f"Test Radio {n}", "url": f"{base}/main/{n}", "backup_url": f"{base}/backup/{n}",
-                "sbr": n == 2}  # at 96 kbit/s the encoder uses SBR only when told to
+                "sbr": n == 2,  # at 96 kbit/s the encoder uses SBR only when told to
+                "encoder": "odr" if n == 9 else ""}  # ours is the one of the service; one station asks for the other
                for n in range(1, COUNT + 1)]
     (folder / "seed.json").write_text(json.dumps({"stations": entries}), encoding="utf-8")
     (folder / "stations.conf").write_text(
@@ -306,6 +307,11 @@ def main() -> None:
         call("POST", "/monitor", {"station": 3}, token=token)
         time.sleep(4)
         call("POST", "/monitor", {"station": None}, token=token)
+        report = wait_for(token, all_on_air, "not all ten stations are on air")
+        used = {item["id"]: item["encoder_in_use"] for item in report["stations"]}
+        if used != {n: "odr" if n == 9 else "synwave" for n in range(1, COUNT + 1)}:
+            fail(f"encoders in use: {used}; alarms {report['alarms']}")
+        print(f"encoders: {used}")
         played = (folder / "player.py.pcm").read_bytes()
         if len(played) < 300000:
             fail(f"the audio output got {len(played)} bytes")

@@ -55,7 +55,7 @@ trap 'rm -rf "$BUILD"' EXIT
 # Whether the encoder that is installed knows the channel modes and Layer II that the chain asks for.
 encoder_is_current() {
     [ -x "$ENCODER/synwave-encoderd" ] || return 1
-    printf 'source = silence\nchannel_mode = mono\n' > "$BUILD/probe.conf"
+    printf 'source = silence\nchannel_mode = mono\npsy_model = tuned\n' > "$BUILD/probe.conf"
     "$ENCODER/synwave-encoderd" --config "$BUILD/probe.conf" --check >/dev/null 2>&1
 }
 
