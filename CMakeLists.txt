@@ -107,11 +107,26 @@ endif()
 add_test(NAME signal_fm_example
          COMMAND synwave-signal-fm --config "${CMAKE_CURRENT_SOURCE_DIR}/docs/examples/signal_fm.conf" --check)
 
+# The loudness leveller of the stations service, a library it loads (tools/station_leveller.py), and its tests.
+add_library(synwave-leveller SHARED tools/synwave_leveller.cpp)
+target_include_directories(synwave-leveller PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+# It runs for every station, so it is optimised even in a Debug build.
+if(NOT MSVC)
+  target_compile_options(synwave-leveller PRIVATE -O2)
+endif()
+synwave_test(test_leveller)
+if(NOT MSVC)
+  target_compile_options(test_leveller PRIVATE -O2)
+endif()
+
 # The chain service (tools/synwave_chain.py), against a stand-in for the programs. The workflow `Chain` runs it for real.
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
   add_test(NAME test_chain COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_chain.py")
   add_test(NAME test_stations COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_stations.py")
+  add_test(NAME test_station_leveller
+           COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_station_leveller.py"
+                   $<TARGET_FILE:synwave-leveller>)
 endif()
 
 # The DAB signal engine (tools/synwave_signal_dab.cpp), against a simulated FPGA, and its tests.

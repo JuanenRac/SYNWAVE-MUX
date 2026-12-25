@@ -206,11 +206,13 @@ def stretch(piece: bytes, step: int) -> bytes:
 
 class Decoder:
     """One source as PCM: ffmpeg, fed by this process when the stream carries titles. Reading stops while `limit_s`
-    seconds wait to be taken, so a file or a segmented stream is read at the pace of the output."""
+    seconds wait to be taken, so a file or a segmented stream is read at the pace of the output. `loudness` levels it with
+    the filter of ffmpeg; `leveller` (a station_leveller.Leveller) does it here instead, on what ffmpeg decodes."""
 
     def __init__(self, spec: str, is_file: bool, loudness: bool, ffmpeg: str = "ffmpeg", limit_s: float = 30.0,
-                 policy=None, proxy: str = "", entry: int = 0, verify: bool = True):
+                 policy=None, proxy: str = "", entry: int = 0, verify: bool = True, leveller=None):
         self.spec, self.is_file, self.loudness, self.ffmpeg = spec, is_file, loudness, ffmpeg
+        self.leveller = leveller
         self.policy, self.proxy, self.entry = policy or net.Policy(), proxy, entry
         self.blocked = False  # refused by the policy
         self.verify = verify  # the certificate of an https address has to be good
@@ -246,7 +248,7 @@ class Decoder:
             # ffmpeg does not check by itself. In HLS the check covers this address only, not the ones it names.
             command += ["-tls_verify", "1" if self.verify else "0"]
         command += ["-i", source, "-vn", "-sn", "-dn"]
-        if self.loudness:  # EBU R 128 towards -23 LUFS, the level of DAB
+        if self.loudness and self.leveller is None:  # EBU R 128 towards -23 LUFS, the level of DAB
             command += ["-af", "loudnorm=I=-23:TP=-2:LRA=11"]
         return command + ["-ar", str(RATE), "-ac", "2", "-f", "s16le", "pipe:1"]
 
@@ -372,21 +374,30 @@ class Decoder:
             while not self.stopped:
                 piece = self.process.stdout.read1(65536)
                 if not piece:
+                    if self.leveller is not None and not self.stopped:
+                        self._keep(self.leveller.flush())  # what it still held at the end
                     break
-                samples = array.array("h", piece[: len(piece) // 2 * 2])
-                if sounds(samples):
-                    self.loud_at = time.monotonic()
-                with self.lock:
-                    self.buffer += piece
-                    self.last_data = time.monotonic()
-                    while len(self.buffer) >= self.limit and not self.stopped:
-                        self.lock.wait(0.5)
-                        self.last_data = time.monotonic()  # waiting for the output is not a stall
+                self._keep(piece if self.leveller is None else self.leveller.process(piece))
         except (OSError, ValueError, http.client.HTTPException):
             pass
         finally:
             self.ended = True
             self.stop()
+
+    def _keep(self, piece: bytes) -> None:
+        """Adds audio to what waits to be taken, and waits while that is enough."""
+        if not piece:
+            with self.lock:
+                self.last_data = time.monotonic()  # the leveller is filling its look ahead
+            return
+        if sounds(array.array("h", piece[: len(piece) // 2 * 2])):
+            self.loud_at = time.monotonic()
+        with self.lock:
+            self.buffer += piece
+            self.last_data = time.monotonic()
+            while len(self.buffer) >= self.limit and not self.stopped:
+                self.lock.wait(0.5)
+                self.last_data = time.monotonic()  # waiting for the output is not a stall
 
     def buffered(self) -> int:
         return len(self.buffer)
@@ -405,7 +416,7 @@ class Decoder:
                 if len(self.buffer) < count - step * 4:
                     step = 0
             size = count - step * 4  # one stereo sample frame is 4 bytes
-            piece = bytes(self.buffer[:size])
+            piece = bytes(memoryview(self.buffer)[:size])  # one copy, not two
             del self.buffer[:size]
             self.lock.notify_all()
         return stretch(piece, step) if step else piece

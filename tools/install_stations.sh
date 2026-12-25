@@ -66,7 +66,7 @@ apt-get install -y --no-install-recommends ca-certificates python3 ffmpeg alsa-u
 BUILD="$(mktemp -d)"
 trap 'rm -rf "$BUILD"' EXIT
 cmake -S "$SOURCE" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release
-cmake --build "$BUILD" --target synwave-muxd -j 2
+cmake --build "$BUILD" --target synwave-muxd synwave-leveller -j 2
 
 # Whether the encoder that is installed knows what the services ask for.
 encoder_is_current() {
@@ -98,7 +98,8 @@ install -d -m 755 "$TARGET"
 # The settings folder of an installed server keeps the permissions it has.
 [ -d "$SETTINGS" ] || install -d -m 755 "$SETTINGS"
 install -m 755 "$BUILD/synwave-muxd" "$TARGET/"
-for name in chain_audio.py chain_cpu.py chain_network.py synwave_stations.py station_audio.py station_model.py station_net.py station_text.py synwave_chain.py; do
+install -m 644 "$BUILD/libsynwave-leveller.so" "$TARGET/"
+for name in chain_audio.py chain_cpu.py chain_network.py synwave_stations.py station_audio.py station_languages.py station_leveller.py station_model.py station_net.py station_text.py synwave_chain.py; do
     install -m 644 "$SOURCE/tools/$name" "$TARGET/"
 done
 install -m 644 "$SOURCE/docs/examples/stations.example.json" "$TARGET/"

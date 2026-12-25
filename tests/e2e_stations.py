@@ -250,6 +250,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--muxd", required=True)
     parser.add_argument("--tools", required=True)
+    parser.add_argument("--leveller", default="/opt/synwave/dab/libsynwave-leveller.so")  # the installed one
     options = parser.parse_args()
     sys.path.insert(0, str(Path(options.tools).resolve()))
     from synwave_tools import decoder
@@ -280,7 +281,8 @@ def main() -> None:
     (folder / "stations.conf").write_text(
         f"data_dir = out\nseed_file = seed.json\nmux_program = {Path(options.muxd).resolve()}\n"
         f"monitor_program = {player}\nstall_s = 4\nretry_s = 3\nretry_max_s = 10\nprobe_s = 5\nprobe_max_s = 10\n"
-        "private_networks = 127.0.0.1\n", encoding="utf-8")
+        "private_networks = 127.0.0.1\nwrite_edi_file = on\n"  # the EDI file is read below
+        f"leveller_library = {Path(options.leveller).resolve()}\n", encoding="utf-8")
     service = subprocess.Popen([sys.executable, str(ROOT / "tools" / "synwave_stations.py"), "--config",
                                 str(folder / "stations.conf")])
     try:
@@ -312,6 +314,9 @@ def main() -> None:
         if used != {n: "odr" if n == 9 else "synwave" for n in range(1, COUNT + 1)}:
             fail(f"encoders in use: {used}; alarms {report['alarms']}")
         print(f"encoders: {used}")
+        levelled = {item["leveller_in_use"] for item in report["stations"]}
+        if levelled != {"synwave"}:
+            fail(f"levellers in use: {levelled}; alarms {report['alarms']}")
         played = (folder / "player.py.pcm").read_bytes()
         if len(played) < 300000:
             fail(f"the audio output got {len(played)} bytes")

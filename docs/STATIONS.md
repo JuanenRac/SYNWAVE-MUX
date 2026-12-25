@@ -9,7 +9,8 @@ For each station it:
 - takes a stream (Icecast or Shoutcast, MP3, AAC or Ogg, a `.pls` or `.m3u` playlist or HLS), a backup address and a
   fallback file, and plays silence with an alarm when nothing sounds; the first address is taken back once it sounds
   again;
-- evens the loudness towards -23 LUFS (EBU R 128), which can be switched off for each station;
+- evens the loudness towards -23 LUFS (EBU R 128) with our own [leveller](#loudness) or with loudnorm of ffmpeg,
+  which can be switched off for each station;
 - measures peak and RMS of both channels;
 - encodes DAB+ (and DAB) with **synwave-encoderd**, the encoder of SYNWAVE-ENCODER; **ODR-AudioEnc** with
   **ODR-PadEnc** (programs of Opendigitalradio, from the Debian archive, not part of this repository) or a command of
@@ -37,6 +38,38 @@ Ours codes AAC LC, with SBR up to 80 kbit/s (as ODR-AudioEnc does by itself) and
 stereo only when chosen, and Layer II for DAB. Its label and slides go in the same way. It has been checked with software
 decoders only, and AAC may be covered by patents (see SYNWAVE-ENCODER). The figures of the sound of both encoders differ:
 switching is not inaudible.
+
+## Loudness
+
+With `loudness` on (as shipped) a station is brought towards -23 LUFS, with no true peak over -2 dBTP, by one of two
+levellers:
+
+| `leveller` | What it is |
+|---|---|
+| `synwave` (as shipped) | our own, a library inside the service (`include/synwave/leveller.hpp`): no program and no copy of the audio besides the decoding |
+| `loudnorm` | the loudnorm filter of ffmpeg, in the ffmpeg that decodes the station; it works at 192 kHz and takes much more processor time |
+
+Ours measures the loudness of ITU-R BS.1770 with its gates over the last ten seconds and moves the gain slowly (faster in
+the first three seconds and when a much louder passage arrives), so it changes the dynamics of a programme less than
+loudnorm does, and on a programme whose level jumps it is further from the target for some seconds. It looks 400 ms ahead,
+amplifies at most 30 dB and never silence (under -60 dBFS), and limits peaks measured between samples.
+
+A station may name its own with the field `leveller` (empty: the general one). `PUT /leveller`
+`{"leveller": "synwave", "loudnorm" or ""}` chooses the general one while the service runs (kept with the stations; `""`
+goes back to the settings file); the sources of the stations that change are opened again. When the library is not
+installed, `leveller_fallback = on` (as shipped) takes loudnorm and `off` leaves the loudness as it is; in both cases the
+station has the alarm `LEVELLER_FALLBACK` with `reason` `not_installed`. `GET /status` answers `leveller` (the general
+one), `levellers` (which are available), `loudness_target` and, for each station, `leveller` (asked for) and
+`leveller_in_use` (empty: not levelled).
+
+The workflow `Stations` compares both on the same programmes with the ebur128 meter of ffmpeg and measures the processor
+time of twelve stations (`tests/e2e_leveller.py`); its figures are those of the runner, not of a CM5.
+
+## Languages
+
+`language` of a station is a code of ETSI TS 101 756 (0: not stated; 10, Spanish, when not written). `GET /status` lists
+in `languages` all of them, `{"code", "tag", "name"}`: the number, the BCP 47 tag (empty where there is none) and the
+English name, so that a client can offer them with their names in the language of its interface.
 
 ## Addresses of the streams
 
@@ -110,17 +143,19 @@ not transmit them.
 | `probe_s`, `probe_max_s` | 30, 300 | the same for the first address while another source plays |
 | `stall_s`, `dead_air_s` | 8, 30 | seconds without data, or of silence, before a source is left |
 | `monitor_device` | default | audio output that plays the station chosen to be heard |
+| `leveller`, `leveller_fallback` | synwave, on | [loudness](#loudness) |
+| `leveller_library` | (beside the service) | file of the library of our leveller |
 | `eti_tcp_listen`, `edi_tcp_listen` | 127.0.0.1:9101, 9100 | live ETI(NI) and EDI for programs that connect |
 | `edi_udp` | (off) | `address:port` to send EDI over UDP |
 | `channel` | 12B | channel written down for a modulator; nothing here drives one |
-| `write_eti_file`, `write_edi_file` | on, on | whether ETI and EDI are also written to files |
+| `write_eti_file`, `write_edi_file` | off, off | whether ETI and EDI are also written to files |
 
-`data_dir/chain/out.eti` and `out.edi` are the outputs on disk (each is started again at 100 MB, and one earlier file is
-kept as `.1`: up to 400 MB in all). Together they are written all the time, about 520 kB each second for a full
-multiplex. On a computer that works from an SD card, switch them off unless something reads them: `write_eti_file = off`
-and `write_edi_file = off`, or `PUT /files` with `{"eti": false, "edi": false}` (kept with the stations; it wins over the
-settings file). The live outputs over TCP and UDP go on. Changing it restarts the multiplexer. The files that were
-already written stay.
+`data_dir/chain/out.eti` and `out.edi` are the outputs on disk. They are off as shipped: written all the time, about
+520 kB each second for a full multiplex, which wears an SD card. Switch them on when something reads them:
+`write_eti_file = on` and `write_edi_file = on`, or `PUT /files` with `{"eti": true, "edi": true}` (kept with the
+stations; it wins over the settings file). Each file is started again at 100 MB and one earlier file is kept as `.1`: up
+to 400 MB in all. The live outputs over TCP and UDP do not depend on them. Changing it restarts the multiplexer. The files
+that were already written stay.
 
 ## API
 
@@ -134,6 +169,7 @@ On the loopback address, every request with `Authorization: Bearer <token of tok
 | `POST /stations`, `PUT /stations/N`, `DELETE /stations/N` | add, change, remove |
 | `POST /order` `{"ids": [...]}` | order of the services; every station once |
 | `PUT /encoder` `{"encoder": "synwave", "odr" or ""}` | [general encoder](#which-encoder) |
+| `PUT /leveller` `{"leveller": "synwave", "loudnorm" or ""}` | [general loudness leveller](#loudness) |
 | `POST /output` `{"running": true or false}` | start or stop the multiplexer and the encoders |
 | `PUT /files` `{"eti": true or false, "edi": true or false}` | write ETI and EDI to files or not; what is not named stays. `GET /status` answers `files` |
 | `POST /setups` `{"action": ..., "name": ...}` | `save`, `load`, `delete`, `duplicate` (with `to`) or `new` (empty); `overwrite` to replace |
@@ -146,7 +182,8 @@ On the loopback address, every request with `Authorization: Bearer <token of tok
 A station has `name`, `label` (16 characters without accents), `short_label`, `url`, `backup_url`, `fallback_file` (a
 file name in `data_dir/media`), `text`, `genre` (programme type 0 to 31), `language` (code of ETSI TS 101 756, 10 is
 Spanish), `sid` (four hexadecimal digits), `codec` (`dab+`, or `dab` for MPEG-1 Layer II), `bitrate_kbps` (96),
-`protection` (1 to 4, 1 the strongest, 3 as shipped), [`encoder`](#which-encoder) (empty), `loudness`, `enabled`, `logo_from_stream`, `sbr` (false),\n[`channel_mode`](#channel-mode) (`stereo`) and [`external_encoder`](#an-external-encoder) (empty: off) and
+`protection` (1 to 4, 1 the strongest, 3 as shipped), [`encoder`](#which-encoder) (empty), `loudness`,
+[`leveller`](#loudness) (empty), `enabled`, `logo_from_stream`, `sbr` (false),\n[`channel_mode`](#channel-mode) (`stereo`) and [`external_encoder`](#an-external-encoder) (empty: off) and
 [`tls_verify`](#certificates-of-https-addresses) (true).
 DAB (MPEG Layer II) stations take unequal error protection 1 to 4 (112 kbit/s has no level 1), with the capacity units of the standard's table. For DAB+, capacity units for each 8 kbit/s: 12, 8, 6 or 4 with 1-A to 4-A, of 864. With 3-A a station of 96 kbit/s takes 72, so
 twelve fit. A multiplex takes at most 32 stations: 24 fit at 48 kbit/s and 32 at 32 kbit/s (3-A). DAB (Layer II, stereo) takes 64, 96, 112, 128, 160 or 192 kbit/s and has no SBR.
@@ -210,7 +247,7 @@ Writing them starts the multiplexer again. `GET /status` answers `network`, `ext
 every enabled UDP destination, separated by commas), each empty when not set.
 
 Alarms: `BACKUP`, `FILE` (another source is playing), `SILENCE` (nothing sounds), `DEAD_AIR` (the source sends silence),
-`ENCODER`, `ENCODER_FALLBACK`, `MUX_INPUT`, `CHAIN`, `ZMQ_OFF`, `PORT_TAKEN`, `BLOCKED` (the address is not allowed) and `CERTIFICATE`
+`ENCODER`, `ENCODER_FALLBACK`, `LEVELLER_FALLBACK`, `MUX_INPUT`, `CHAIN`, `ZMQ_OFF`, `PORT_TAKEN`, `BLOCKED` (the address is not allowed) and `CERTIFICATE`
 (bad certificate of an `https` address).
 
 ## Long run

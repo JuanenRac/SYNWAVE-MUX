@@ -62,4 +62,11 @@ jobs:
             export PATH="/opt/synwave/encoder:$PATH"  # the tests run the services from this folder, not from /opt/synwave/dab
             apt-get install -y --no-install-recommends openssl
             python3 tests/e2e_stations.py --muxd /opt/synwave/dab/synwave-muxd --tools chain-deps/tools/src
+            python3 -B tests/test_station_leveller.py /opt/synwave/dab/libsynwave-leveller.so
+            LEVELLER_REPORT=/work/leveller.txt python3 -B tests/e2e_leveller.py --leveller /opt/synwave/dab/libsynwave-leveller.so
           '
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f leveller.txt ]; then { echo '```'; cat leveller.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; fi

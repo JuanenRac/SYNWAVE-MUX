@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import chain_network
+from station_leveller import LEVELLERS
 
 MAX_STATIONS = 32  # the design load; what fits also depends on the capacity units
 CAPACITY_UNITS = 864
@@ -36,7 +37,7 @@ DEFAULT_BITRATE = 96
 TEXT_MAX = 128  # bytes of the dynamic label
 FIELDS = ("name", "label", "short_label", "url", "backup_url", "fallback_file", "text", "genre", "language", "sid",
           "bitrate_kbps", "loudness", "enabled", "logo_from_stream", "sbr", "codec", "protection", "channel_mode",
-          "external_encoder", "tls_verify", "encoder", "psy_model")
+          "external_encoder", "tls_verify", "encoder", "psy_model", "leveller")
 ENCODERS = ("synwave", "odr")  # what a station may ask for; "" is the general choice of the service
 PSY_MODELS = ("improved", "classic", "tuned")  # of synwave-encoder; "" is its own choice, ODR-AudioEnc takes none
 ODR_MONO_MAX = 144  # DAB+ in mono above this bit rate ends ODR-AudioEnc with an assertion of its library
@@ -151,6 +152,9 @@ def station(data: dict, ident: int) -> dict:
     psy = data.get("psy_model", "")
     if psy != "" and psy not in PSY_MODELS:
         raise StationError("psy_model", "empty, improved, classic or tuned", "psy_model")
+    leveller = data.get("leveller", "")
+    if leveller != "" and leveller not in LEVELLERS:
+        raise StationError("leveller", "empty (the general one), synwave or loudnorm", "leveller")
     if not url and not fallback and not external:
         raise StationError("url", "an address or a fallback file is required", "no_source")
     sid = _text(data, "sid", 8).upper() or f"E{0x501 + ident:03X}"
@@ -178,7 +182,8 @@ def station(data: dict, ident: int) -> dict:
             "loudness": _flag(data, "loudness", True), "enabled": _flag(data, "enabled", True),
             "logo_from_stream": _flag(data, "logo_from_stream", True), "sbr": _flag(data, "sbr", False),
             "codec": codec, "protection": protection, "channel_mode": mode, "external_encoder": external,
-            "tls_verify": _flag(data, "tls_verify", True), "encoder": encoder, "psy_model": psy}
+            "tls_verify": _flag(data, "tls_verify", True), "encoder": encoder, "psy_model": psy,
+            "leveller": leveller}
 
 
 def tls_state(item: dict, hls: bool = False) -> str:
@@ -295,6 +300,7 @@ class Store:
         self.network = chain_network.empty()
         self.files: dict = {}
         self.encoder = ""  # the general encoder a person chose; "": the one of the settings file
+        self.leveller = ""  # the same for the loudness leveller
         if path.is_file():
             document = json.loads(path.read_text(encoding="utf-8"))
             self.stations = _stations_of(document)
@@ -307,6 +313,8 @@ class Store:
                 self.network = chain_network.parse(document["network"])
             if document.get("encoder") in ENCODERS:
                 self.encoder = document["encoder"]
+            if document.get("leveller") in LEVELLERS:
+                self.leveller = document["leveller"]
             if isinstance(document.get("files"), dict):
                 self.files = {key: value for key, value in document["files"].items()
                               if key in OUTPUT_FILES and isinstance(value, bool)}
@@ -327,6 +335,8 @@ class Store:
             document["files"] = self.files
         if self.encoder:
             document["encoder"] = self.encoder
+        if self.leveller:
+            document["leveller"] = self.leveller
         _write(self.path, document)
 
     def find(self, ident: int):

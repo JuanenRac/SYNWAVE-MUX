@@ -209,6 +209,8 @@ def main() -> None:
     for old, new in (("encoder_program = synwave-encoderd", f"encoder_program = {Path(options.encoderd).resolve()}"),
                      ("mux_program = synwave-muxd", f"mux_program = {Path(options.muxd).resolve()}"),
                      ("data_dir = chain-out", "data_dir = out"), ("source.5 = none", "source.5 = file:test.mp2"),
+                     # The files are off in the example; this run reads them.
+                     ("# mux.eti_file = out.eti", "mux.eti_file = out.eti"), ("# mux.edi_file = out.edi", "mux.edi_file = out.edi"),
                      ("statistics_interval_ms = 1000", "statistics_interval_ms = 200"),
                      ("# channel_mode.1 = stereo", "channel_mode.1 = mono"),
                      ("# mux.eti_tcp_listen = 127.0.0.1:9101", f"mux.eti_tcp_listen = 127.0.0.1:{ETI_PORT}"),
