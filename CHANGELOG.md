@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.0.7] - Up to 32 stations in one multiplex, checked https certificates and an installer fix
+
 ### Fixed
 
 - Streaming stations installer: `chain_cpu.py` is copied too. Without it the chain stopped at start and the multiplex wrote no ETI or EDI.
