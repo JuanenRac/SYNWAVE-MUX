@@ -36,7 +36,8 @@ DEFAULT_BITRATE = 96
 TEXT_MAX = 128  # bytes of the dynamic label
 FIELDS = ("name", "label", "short_label", "url", "backup_url", "fallback_file", "text", "genre", "language", "sid",
           "bitrate_kbps", "loudness", "enabled", "logo_from_stream", "sbr", "codec", "protection", "channel_mode",
-          "external_encoder", "tls_verify")
+          "external_encoder", "tls_verify", "encoder")
+ENCODERS = ("synwave", "odr")  # what a station may ask for; "" is the general choice of the service
 ENSEMBLE_FIELDS = ("label", "short_label", "id", "ecc")
 
 
@@ -142,6 +143,9 @@ def station(data: dict, ident: int) -> dict:
     if fallback and (fallback.startswith(".") or not re.fullmatch(r"[A-Za-z0-9 _.()-]+", fallback)):
         raise StationError("fallback_file", "the name of a file of the media folder, without a path", "file_name")
     external = _external(data)
+    encoder = data.get("encoder", "")
+    if encoder != "" and encoder not in ENCODERS:
+        raise StationError("encoder", "empty (the general one), synwave or odr", "encoder")
     if not url and not fallback and not external:
         raise StationError("url", "an address or a fallback file is required", "no_source")
     sid = _text(data, "sid", 8).upper() or f"E{0x501 + ident:03X}"
@@ -169,7 +173,7 @@ def station(data: dict, ident: int) -> dict:
             "loudness": _flag(data, "loudness", True), "enabled": _flag(data, "enabled", True),
             "logo_from_stream": _flag(data, "logo_from_stream", True), "sbr": _flag(data, "sbr", False),
             "codec": codec, "protection": protection, "channel_mode": mode, "external_encoder": external,
-            "tls_verify": _flag(data, "tls_verify", True)}
+            "tls_verify": _flag(data, "tls_verify", True), "encoder": encoder}
 
 
 def tls_state(item: dict, hls: bool = False) -> str:
@@ -269,9 +273,13 @@ def _write(path: Path, document: dict) -> None:
     write_text(path, json.dumps(document, indent=2, ensure_ascii=False) + "\n")
 
 
+OUTPUT_FILES = ("eti", "edi")  # the outputs on disk that can be switched off
+
+
 class Store:
     """The multiplex on disk, written whole or not at all: the stations in the order of the multiplex, the ensemble when a
-    person has named it, the name of the saved setup it comes from and whether the output is asked to run."""
+    person has named it, the name of the saved setup it comes from, whether the output is asked to run and whether ETI and
+    EDI are written to files (only what was chosen; else the settings file says)."""
 
     def __init__(self, path: Path):
         self.path = path
@@ -280,6 +288,8 @@ class Store:
         self.setup = None
         self.output = True
         self.network = chain_network.empty()
+        self.files: dict = {}
+        self.encoder = ""  # the general encoder a person chose; "": the one of the settings file
         if path.is_file():
             document = json.loads(path.read_text(encoding="utf-8"))
             self.stations = _stations_of(document)
@@ -290,6 +300,11 @@ class Store:
             self.output = document.get("output") is not False
             if "network" in document:
                 self.network = chain_network.parse(document["network"])
+            if document.get("encoder") in ENCODERS:
+                self.encoder = document["encoder"]
+            if isinstance(document.get("files"), dict):
+                self.files = {key: value for key, value in document["files"].items()
+                              if key in OUTPUT_FILES and isinstance(value, bool)}
 
     @staticmethod
     def read(path: Path) -> list:
@@ -303,6 +318,10 @@ class Store:
             document["setup"] = self.setup
         if self.network != chain_network.empty():
             document["network"] = self.network
+        if self.files:
+            document["files"] = self.files
+        if self.encoder:
+            document["encoder"] = self.encoder
         _write(self.path, document)
 
     def find(self, ident: int):

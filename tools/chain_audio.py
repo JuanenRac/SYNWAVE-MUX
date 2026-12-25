@@ -27,7 +27,11 @@ REMOTE_PROTOCOLS = "http,https,httpproxy,tcp,tls,crypto,hls,data"
 FFMPEG = "exec ffmpeg -nostdin -hide_banner -loglevel error"
 PCM = "-vn -f s16le -ar 48000 -ac 2 pipe:1"
 # A source chosen from outside the settings file (the apply file): what its object may hold, and what each codec takes.
-CHOSEN_FIELDS = ("subchannel", "codec", "input", "channel_mode", "sbr", "silence_after_s", "tls_verify")
+CHOSEN_FIELDS = ("subchannel", "codec", "input", "channel_mode", "sbr", "silence_after_s", "tls_verify", "psy_model",
+                 "resample", "input_rate")
+OPTIONAL_FIELDS = ("psy_model", "resample", "input_rate")  # told in "source_fields", for a client that may not know them
+PSY_MODELS = ("improved", "classic", "tuned")
+INPUT_RATES = (8000, 192000)  # the lowest and the highest rate synwave-encoderd converts from
 CHOSEN_MAX = 64
 CHOSEN_MODES = {"aac": ("auto", "mono", "stereo", "joint_stereo", "parametric_stereo"),
                 "mp2": ("auto", "mono", "stereo", "joint_stereo", "dual_mono")}
@@ -111,6 +115,21 @@ def parse_chosen(value) -> list:
             raise AudioError(where + "sbr goes with aac")
         if "tls_verify" in entry and not item["input"].startswith(("http://", "https://")):
             raise AudioError(where + "tls_verify goes with an http:// or https:// address")
+        model = item.get("psy_model")
+        if model is not None:
+            if model not in PSY_MODELS:
+                raise AudioError(where + "psy_model is one of " + ", ".join(PSY_MODELS))
+            entry["psy_model"] = model
+        resample, rate = item.get("resample"), item.get("input_rate")
+        if resample is not None:
+            if type(resample) is not bool or not item["input"].startswith("file:"):
+                raise AudioError(where + "resample is true or false and goes with a file: input")
+            entry["resample"] = resample
+        if rate is not None:
+            if type(rate) is not int or not INPUT_RATES[0] <= rate <= INPUT_RATES[1] or resample is not True \
+                    or item["input"].lower().endswith(".wav"):
+                raise AudioError(where + f"input_rate is from {INPUT_RATES[0]} to {INPUT_RATES[1]}, for a raw file with resample on")
+            entry["input_rate"] = rate
         silence = item.get("silence_after_s")
         if silence is not None:
             if type(silence) is not int or not 0 <= silence <= 3600:
@@ -120,15 +139,17 @@ def parse_chosen(value) -> list:
     return [found[ident] for ident in sorted(found)]
 
 
-def native_wav(path: Path) -> bool:
-    """Whether synwave-encoderd reads the file by itself: PCM WAV of 16 or 24 bits, mono or stereo, at 48 kHz."""
+def native_wav(path: Path, any_rate: bool = False) -> bool:
+    """Whether synwave-encoderd reads the file by itself: PCM WAV of 16 or 24 bits, mono or stereo, at 48 kHz, or at a
+    rate it converts from when `any_rate` (resample on)."""
     if path.suffix not in (".wav", ".WAV"):
         return False
     try:
         if path.stat().st_size > FILE_MAX:
             return False
         with wave.open(str(path), "rb") as sound:
-            return (sound.getframerate() == RATE and sound.getnchannels() in (1, 2) and sound.getsampwidth() in (2, 3)
+            rate = sound.getframerate()
+            return ((INPUT_RATES[0] <= rate <= INPUT_RATES[1] if any_rate else rate == RATE) and sound.getnchannels() in (1, 2) and sound.getsampwidth() in (2, 3)
                     and sound.getnframes() > 0)
     except (OSError, EOFError, wave.Error):
         return False
@@ -142,6 +163,8 @@ class AudioSource:
         self.codec = codec
         self.path = None
         self.tls_verify = tls_verify  # of an https:// address: the certificate of its server has to be good
+        self.resample = False  # a file at another rate is converted by the encoder itself
+        self.input_rate = None  # the rate of a raw file, with resample
         scheme, colon, rest = spec.partition(":")
         if not colon or not rest:
             raise AudioError(f"{codec}: is followed by file:PATH, an http:// or https:// address, alsa:DEVICE, "
@@ -184,8 +207,11 @@ class AudioSource:
     def encoder_lines(self, ident: int, run: Path) -> list:
         """The dab_input settings of synwave-encoderd. Paths handed to a command go through a link of a plain name in
         `run`, since its command line takes ASCII only."""
-        if self.kind == "file" and native_wav(self.path):
-            return [f"dab_input = file:{self.path}"]
+        if self.kind == "file" and self.input_rate is not None:  # raw 16 bit stereo at that rate
+            return [f"dab_input = file:{self.path}", "dab_input_format = s16", "dab_input_channels = 2",
+                    "dab_input_resample = on", f"dab_input_rate = {self.input_rate}"]
+        if self.kind == "file" and native_wav(self.path, self.resample):
+            return [f"dab_input = file:{self.path}"] + (["dab_input_resample = on"] if self.resample else [])
         if self.kind == "sdp":
             return [f"dab_input = sdp:{self.path}"]
         if self.kind == "alsa":

@@ -6,18 +6,32 @@
 # =============================================================================
 # The DAB+ streaming stations on Debian or Raspberry Pi OS "trixie", x86-64 or arm64, in one step:
 #
-#   sudo sh tools/install_stations.sh
+#   sudo sh tools/install_stations.sh [--encoder SYNWAVE-ENCODER] [--no-odr] [--no-service]
 #
-# It installs ffmpeg, ODR-AudioEnc and ODR-PadEnc from the Debian archive (ODR-AudioEnc is in its "non-free" part, because
-# of the licence of the AAC library), builds synwave-muxd from this folder and sets up the service synwave-stations.
+# It installs ffmpeg, builds synwave-muxd from this folder and synwave-encoderd into /opt/synwave/encoder (from the folder
+# of --encoder, else from the SYNWAVE-ENCODER repository unless the encoder already there is new enough) and sets up the
+# service synwave-stations, which codes with that encoder. ODR-AudioEnc and ODR-PadEnc are installed beside it from the
+# Debian archive (ODR-AudioEnc is in its "non-free" part, because of the licence of the AAC library): the service uses
+# them when "encoder = odr" is chosen or when ours is missing or keeps failing. --no-odr leaves them out.
 # Settings and stations that are already there are kept. Nothing is transmitted: there is no radio output.
 # --no-service stops after the programs (containers, tries without systemd).
 set -eu
 
 SERVICE=yes
-[ "${1:-}" = "--no-service" ] && SERVICE=no
+ODR=yes
+ENCODER_SOURCE=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --no-service) SERVICE=no ;;
+        --no-odr) ODR=no ;;
+        --encoder) shift; ENCODER_SOURCE="${1:?--encoder needs a folder}" ;;
+        *) echo "usage: install_stations.sh [--encoder FOLDER] [--no-odr] [--no-service]" >&2; exit 2 ;;
+    esac
+    shift
+done
 SOURCE="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET=/opt/synwave/dab
+ENCODER=/opt/synwave/encoder
 SETTINGS=/etc/synwave
 
 fail() { echo "install_stations: $1" >&2; exit 1; }
@@ -26,11 +40,12 @@ case "$(uname -m)" in x86_64|aarch64) ;; *) fail "made for x86-64 and arm64" ;; 
 command -v apt-get >/dev/null || fail "made for Debian and Raspberry Pi OS"
 . /etc/os-release
 [ "${VERSION_CODENAME:-}" = trixie ] || fail "made for Debian or Raspberry Pi OS trixie (this is ${VERSION_CODENAME:-unknown})"
+[ -z "$ENCODER_SOURCE" ] || [ -f "$ENCODER_SOURCE/tools/synwave_encoderd.cpp" ] || fail "$ENCODER_SOURCE is not SYNWAVE-ENCODER"
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 available() { apt-cache policy "$1" | grep -q 'Candidate: [0-9]'; }
-if ! available odr-audioenc; then
+if [ "$ODR" = yes ] && ! available odr-audioenc; then
     echo "install_stations: adding the non-free part of Debian trixie for odr-audioenc"
     apt-get install -y --no-install-recommends debian-archive-keyring
     # The same key file the system already names for Debian, or apt refuses to read the list.
@@ -45,12 +60,39 @@ Signed-By: $KEYRING
 EOF
     apt-get update
 fi
-apt-get install -y --no-install-recommends ca-certificates python3 ffmpeg alsa-utils odr-audioenc odr-padenc cmake g++ make
+apt-get install -y --no-install-recommends ca-certificates python3 ffmpeg alsa-utils cmake g++ make git
+[ "$ODR" = no ] || apt-get install -y --no-install-recommends odr-audioenc odr-padenc
 
 BUILD="$(mktemp -d)"
 trap 'rm -rf "$BUILD"' EXIT
 cmake -S "$SOURCE" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$BUILD" --target synwave-muxd -j 2
+
+# Whether the encoder that is installed knows what the services ask for.
+encoder_is_current() {
+    [ -x "$ENCODER/synwave-encoderd" ] || return 1
+    printf 'source = silence\nchannel_mode = mono\npsy_model = tuned\n' > "$BUILD/probe.conf"
+    "$ENCODER/synwave-encoderd" --config "$BUILD/probe.conf" --check >/dev/null 2>&1
+}
+
+build_encoder() {
+    FROM="$ENCODER_SOURCE"
+    if [ -z "$FROM" ]; then
+        FROM="$BUILD/SYNWAVE-ENCODER"
+        git clone -q --depth 1 https://github.com/JuanenRac/SYNWAVE-ENCODER.git "$FROM" || return 1
+    fi
+    cmake -S "$FROM" -B "$BUILD/encoder" -DCMAKE_BUILD_TYPE=Release &&
+        cmake --build "$BUILD/encoder" --target synwave-encoderd -j 2 &&
+        install -d -m 755 "$ENCODER" &&
+        install -m 755 "$BUILD/encoder/synwave-encoderd" "$ENCODER/"
+}
+
+if [ -n "$ENCODER_SOURCE" ] || ! encoder_is_current; then
+    if ! build_encoder; then
+        [ "$ODR" = yes ] || fail "synwave-encoderd could not be built and ODR-AudioEnc was left out (--no-odr)"
+        echo "install_stations: WARNING: synwave-encoderd could not be built; the stations are coded with ODR-AudioEnc" >&2
+    fi
+fi
 
 install -d -m 755 "$TARGET"
 # The settings folder of an installed server keeps the permissions it has.

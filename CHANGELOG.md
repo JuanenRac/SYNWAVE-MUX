@@ -4,6 +4,19 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Streaming stations: `encoder = synwave`, the encoder of SYNWAVE-ENCODER; a station may ask for `synwave` or `odr` (field `encoder`), `PUT /encoder` changes the general one, and with `encoder_fallback` ODR-AudioEnc takes over when ours is missing or keeps failing (alarm `ENCODER_FALLBACK`, `encoder_in_use` in the status).
+- Streaming stations installer: builds `synwave-encoderd`; `--encoder FOLDER` and `--no-odr`.
+- Chain service: `psy_model`, `resample` and `input_rate` of a source, in the settings and in an apply request, listed in `source_fields`.
+- Chain service: `levels_interval_ms` (100): the VU meters, and the statistics with them, every 100 ms while there is real audio.
+- Streaming stations: writing ETI and EDI to files can be switched off, each one on its own, with `write_eti_file` and `write_edi_file` in the settings file or `PUT /files`; `GET /status` answers `files`, and `outputs` leaves the file that is off empty. Both stay on as shipped. With them off nothing is written to the disk all the time (useful on an SD card).
+
+### Changed
+
+- Streaming stations: **the encoder as shipped is now synwave-encoderd** (it was ODR-AudioEnc). An installation that does not write `encoder` changes with the update; `encoder = odr` keeps ODR-AudioEnc.
+- Streaming stations: the level meter and the watch for dead air take much less CPU, with the same figures.
+
 ## [0.0.7] - Up to 32 stations in one multiplex, checked https certificates and an installer fix
 
 ### Fixed

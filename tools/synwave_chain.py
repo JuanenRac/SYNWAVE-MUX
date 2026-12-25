@@ -39,6 +39,7 @@ import chain_network  # noqa: E402
 
 SCHEMA_VERSION = "1.3"
 STATUS_MS = 500  # how often the programs write their state
+LEVELS_STALE_S = 1.0  # a level meter file older than this is not believed
 STABLE_S = 60.0  # running this long, the next restart waits the first delay again
 STOP_WAIT_S = 5.0
 
@@ -127,10 +128,11 @@ class Config:
         data_dir = "."
         statistics = "statistics.json"
         self.numbers = {"statistics_interval_ms": 1000, "restart_delay_ms": 1000, "restart_max_delay_ms": 60000,
-                        "stall_timeout_ms": 10000, "encoder_port_base": 9001, "apply_trial_ms": 10000}
+                        "stall_timeout_ms": 10000, "encoder_port_base": 9001, "apply_trial_ms": 10000,
+                        "levels_interval_ms": 100}
         limits = {"statistics_interval_ms": (100, 60000), "restart_delay_ms": (100, 600000),
                   "restart_max_delay_ms": (100, 600000), "stall_timeout_ms": (1000, 600000), "encoder_port_base": (1024, 65472),
-                  "apply_trial_ms": (1000, 60000)}
+                  "apply_trial_ms": (1000, 60000), "levels_interval_ms": (0, 5000)}
         self.sources: dict = {}  # sub-channel: (kind, path or None)
         self.pad_files: dict = {}
         self.slides_dirs: dict = {}
@@ -138,6 +140,9 @@ class Config:
         self.sbr: dict = {}
         self.silence_after: dict = {}
         self.tls_verify: dict = {}
+        self.psy_models: dict = {}
+        self.resample: dict = {}
+        self.input_rates: dict = {}
         self.audio_dir = None  # the only folder a file: or sdp: source of the apply file is read from
         self.chosen = sources_override  # the sources of the apply file, which take the place of those of this file
         self.mux_settings: dict = {}
@@ -170,14 +175,29 @@ class Config:
                 if not value.isdigit() or not low <= int(value) <= high:
                     raise ConfigError(where + f"{key} must be from {low} to {high}")
                 self.numbers[key] = int(value)
+                if key == "levels_interval_ms" and 0 < int(value) < 50:
+                    raise ConfigError(where + f"{key} is 0 (off) or at least 50")
             elif (dot and name in ("source", "pad_file", "slides_dir", "channel_mode", "sbr", "silence_after_s",
-                              "tls_verify")
+                              "tls_verify", "psy_model", "resample", "input_rate")
                   and rest.isdigit() and int(rest) <= 63 and value):
                 ident = int(rest)
                 if name == "tls_verify":
                     if value not in ("on", "off"):
                         raise ConfigError(where + f"{key} is on or off")
                     self.tls_verify[ident] = value == "on"
+                elif name == "psy_model":
+                    if value not in chain_audio.PSY_MODELS:
+                        raise ConfigError(where + f"{key} is one of " + ", ".join(chain_audio.PSY_MODELS))
+                    self.psy_models[ident] = value
+                elif name == "resample":
+                    if value not in ("on", "off"):
+                        raise ConfigError(where + f"{key} is on or off")
+                    self.resample[ident] = value == "on"
+                elif name == "input_rate":
+                    low, high = chain_audio.INPUT_RATES
+                    if not value.isdigit() or not low <= int(value) <= high:
+                        raise ConfigError(where + f"{key} must be from {low} to {high}")
+                    self.input_rates[ident] = int(value)
                 elif name == "sbr":
                     if value not in ("on", "off"):
                         raise ConfigError(where + f"{key} is on or off")
@@ -260,7 +280,8 @@ class Config:
         except chain_audio.AudioError as error:
             raise ConfigError(f"sub-channel {ident}: {error}") from error
         self.sources[ident] = (codec, source)
-        for name, values in (("channel_mode", self.channel_modes), ("sbr", self.sbr), ("silence_after_s", self.silence_after)):
+        for name, values in (("channel_mode", self.channel_modes), ("sbr", self.sbr), ("silence_after_s", self.silence_after),
+                             ("psy_model", self.psy_models), ("resample", self.resample), ("input_rate", self.input_rates)):
             if name not in item:
                 values.pop(ident, None)
             elif name == "sbr":
@@ -274,7 +295,10 @@ class Config:
         return [{"subchannel": ident, "codec": source.codec, "input": source.value,
                  "channel_mode": self.channel_modes.get(ident), "sbr": self.sbr.get(ident) == "on",
                  "silence_after_s": self.silence_after.get(ident), "tls_verify": source.tls_verify,
-                 "chosen": ident in chosen}
+                 "chosen": ident in chosen,
+                 **({"psy_model": self.psy_models[ident]} if ident in self.psy_models else {}),
+                 **({"resample": self.resample[ident]} if ident in self.resample else {}),
+                 **({"input_rate": self.input_rates[ident]} if ident in self.input_rates else {})}
                 for ident, source in sorted((ident, source) for ident, (kind, source) in self.sources.items()
                                             if kind in chain_audio.CODECS)]
 
@@ -306,7 +330,7 @@ class Config:
         self.sub_channels = multiplex_sub_channels(text)
         self.ensemble = multiplex_ensemble(text)
         named = (set(self.sources) | set(self.pad_files) | set(self.slides_dirs) | set(self.channel_modes) | set(self.sbr)
-                 | set(self.silence_after))
+                 | set(self.silence_after) | set(self.psy_models) | set(self.resample) | set(self.input_rates))
         for ident in sorted(named):
             if ident not in self.sub_channels:
                 raise ConfigError(f"sub-channel {ident} is not in the multiplex configuration")
@@ -324,6 +348,18 @@ class Config:
                 raise ConfigError(f"sbr.{ident} goes with source.{ident} = aac:")
             if ident in self.silence_after and kind not in chain_audio.CODECS:
                 raise ConfigError(f"silence_after_s.{ident} goes with source.{ident} = aac: or mp2:")
+            if ident in self.psy_models and kind not in chain_audio.CODECS:
+                raise ConfigError(f"psy_model.{ident} goes with source.{ident} = aac: or mp2:")
+            source = self.sources.get(ident, ("none", None))[1]
+            from_file = kind in chain_audio.CODECS and source.kind == "file"
+            if ident in self.resample and not from_file:
+                raise ConfigError(f"resample.{ident} goes with source.{ident} = aac:file: or mp2:file:")
+            if ident in self.input_rates and not (from_file and self.resample.get(ident)
+                                                  and source.path.suffix.lower() != ".wav"):
+                raise ConfigError(f"input_rate.{ident} goes with a raw file: source and resample.{ident} = on")
+            if from_file:
+                source.resample = self.resample.get(ident, False)
+                source.input_rate = self.input_rates.get(ident)
         taken = {str(self.numbers["encoder_port_base"] + ident): ident for ident in self.encoder_ids()}
         for ident, (kind, name) in sorted(self.sources.items()):
             if kind in ("tcp", "zmq") and name.rpartition(":")[2] in taken:
@@ -360,6 +396,13 @@ class Config:
         lines += [f"{key} = {value}" for key, value in sorted(self.mux_settings.items())]
         return "\n".join(lines) + "\n"
 
+    def levels_file(self, ident: int):
+        """Where the encoder writes its meters alone, more often than its status: beside the statistics, which an installed
+        service keeps in memory (/run), so that the card is not written. None: off, or a source without audio of its own."""
+        if not self.numbers["levels_interval_ms"] or self.sources[ident][0] not in chain_audio.CODECS:
+            return None
+        return self.statistics_file.parent / f"{self.statistics_file.stem}_levels_{ident}.json"
+
     def encoder_text(self, ident: int, run: Path) -> str:
         kind, name = self.sources[ident]
         lines = [f"source = {kind}", f"subchannel_id = {ident}", f"bitrate_kbps = {self.sub_channels[ident]['bitrate']}",
@@ -372,6 +415,11 @@ class Config:
                 lines += name.encoder_lines(ident, run)
             except (chain_audio.AudioError, OSError) as error:
                 raise ConfigError(f"source.{ident}: {error}") from error
+        levels = self.levels_file(ident)
+        if levels is not None:
+            lines += [f"levels_file = {levels}", f"levels_interval_ms = {self.numbers['levels_interval_ms']}"]
+        if ident in self.psy_models:
+            lines.append(f"psy_model = {self.psy_models[ident]}")
         if ident in self.sbr:
             lines.append(f"sbr = {self.sbr[ident]}")
         if ident in self.silence_after:
@@ -405,6 +453,8 @@ def command(program: str) -> list:
 def write_settings(config: Config, run: Path) -> list:
     """[(name, program, settings file, status file)], the multiplexer first."""
     run.mkdir(parents=True, exist_ok=True)
+    if config.numbers["levels_interval_ms"] and config.audio_sources():
+        config.statistics_file.parent.mkdir(parents=True, exist_ok=True)
     children = [("mux", config.mux_program, run / "muxd.conf", run / "mux_status.json")]
     (run / "muxd.conf").write_text(config.mux_text(run), encoding="utf-8")
     for ident in config.encoder_ids():
@@ -576,7 +626,8 @@ class Chain:
             if not healthy and now - self.began < 3:
                 state = "starting"
         encoders = [{"subchannel": int(child.name.split("-")[1]), "status": child.status} for child in self.children[1:]]
-        return {**({} if self.apply is None else {"apply": self.apply.report()}),
+        meters = {"levels_interval_ms": self.publish_ms()} if self.watches else {}
+        return {**({} if self.apply is None else {"apply": self.apply.report()}), **meters,
                 "schema_version": SCHEMA_VERSION, "service": "synwave-chain",
                 # Software on a computer: nothing is on air and no figure here comes from radio hardware.
                 "origin": "SIMULATED",
@@ -598,8 +649,30 @@ class Chain:
         watch = self.watches.get(ident)
         if watch is not None:
             child = next(child for child in self.children[1:] if child.name == f"encoder-{ident}")
-            report.update({"codec": kind, "input": watch.source.kind, "audio": watch.report(child.status)})
+            audio = watch.report(child.status)
+            level = self.fresh_level(ident) if child.process is not None else None
+            if level is not None:
+                audio["level"] = level
+            report.update({"codec": kind, "input": watch.source.kind, "audio": audio})
         return report
+
+    def fresh_level(self, ident: int):
+        """The meter of a source as its encoder wrote it just now, or None."""
+        path = self.config.levels_file(ident)
+        if path is None:
+            return None
+        try:
+            if time.time() - path.stat().st_mtime > LEVELS_STALE_S:
+                return None
+            level = json.loads(path.read_text(encoding="utf-8")).get("dab")
+        except (OSError, ValueError, AttributeError):
+            return None
+        return level if isinstance(level, dict) else None
+
+    def publish_ms(self) -> int:
+        """How often the statistics are written: as often as the meters while there are any."""
+        every, meters = self.config.numbers["statistics_interval_ms"], self.config.numbers["levels_interval_ms"]
+        return min(every, meters) if self.watches and meters else every
 
     def publish(self, state=None) -> bool:
         target = self.config.statistics_file
@@ -765,6 +838,7 @@ class Applier:
         sources = read_sources(self.previous_sources)
         return {"request_id": self.request_id, "action": self.action, "state": self.state, "detail": self.detail,
                 "revision": digest(current), "takes_network": True, "takes_sources": True,
+                "source_fields": list(chain_audio.OPTIONAL_FIELDS),
                 "can_revert": self.state != "applying" and previous is not None
                 and (previous != current or network != self.config.network or sources != (self.config.chosen or None))}
 
@@ -960,11 +1034,11 @@ def main(arguments: list) -> int:
                 if changed is not chain:
                     chain, next_report = changed, 0.0
             if time.monotonic() >= next_report:
-                next_report = time.monotonic() + config.numbers["statistics_interval_ms"] / 1000.0
+                next_report = time.monotonic() + chain.publish_ms() / 1000.0
                 if not chain.publish():
                     print("synwave-chain: cannot write the statistics file", file=sys.stderr)
             notify("WATCHDOG=1")
-            time.sleep(0.1)
+            time.sleep(min(0.1, max(0.02, next_report - time.monotonic())))
     finally:
         notify("STOPPING=1")
         chain.stop()

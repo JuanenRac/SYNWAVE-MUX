@@ -36,6 +36,22 @@ USER_AGENT = "synwave-stations/1.0"
 REMOTE_PROTOCOLS = "http,https,httpproxy,tcp,tls,crypto,hls,data"
 
 
+# Python 3.12 adds up products far faster; before it, the same sum one by one.
+sum_of_products = getattr(math, "sumprod", None) or (lambda first, second: sum(map(operator.mul, first, second)))
+LOOK_FIRST = 256  # samples looked at before the whole block: audio that sounds is known by them
+
+
+def sounds(samples) -> bool:
+    """Whether 16 bit samples hold something louder than dead air. Stops at the first samples when they already do."""
+    head = samples[:LOOK_FIRST].tolist()
+    if not head:
+        return False
+    if max(head) >= QUIET_PEAK or min(head) <= -QUIET_PEAK:
+        return True
+    rest = samples[LOOK_FIRST:].tolist()
+    return bool(rest) and (max(rest) >= QUIET_PEAK or min(rest) <= -QUIET_PEAK)
+
+
 def dbfs(value: float) -> float:
     return -90.0 if value < 1 else round(max(-90.0, 20 * math.log10(value / 32768.0)), 1)
 
@@ -57,7 +73,7 @@ class Meter:
         self.clipped = [0, 0]
 
     def add(self, chunk: bytes) -> int:
-        samples = array.array("h", chunk)
+        samples = array.array("h", chunk).tolist()  # a list is measured much faster than an array
         values = []
         for side, channel in enumerate((samples[0::2], samples[1::2])):
             peak = max(max(channel), -min(channel)) if channel else 0
@@ -68,7 +84,7 @@ class Meter:
                 if self.age[side] > self.HOLD_BLOCKS:
                     self.held[side] = max(peak, self.held[side] * self.FALL)
             self.clipped[side] = self.CLIP_BLOCKS if peak >= 32767 else max(0, self.clipped[side] - 1)
-            values += [peak, sum(map(operator.mul, channel, channel)) / max(1, len(channel))]
+            values += [peak, sum_of_products(channel, channel) / max(1, len(channel))]
         self.blocks.append(values)
         return max(values[0], values[2])
 
@@ -358,7 +374,7 @@ class Decoder:
                 if not piece:
                     break
                 samples = array.array("h", piece[: len(piece) // 2 * 2])
-                if samples and max(max(samples), -min(samples)) >= QUIET_PEAK:
+                if sounds(samples):
                     self.loud_at = time.monotonic()
                 with self.lock:
                     self.buffer += piece
@@ -510,8 +526,7 @@ class Selector:
             self.rounds = 0
             if self.index == 0:
                 self.probes = 0
-        samples = array.array("h", chunk)
-        if max(max(samples), -min(samples)) < QUIET_PEAK:
+        if not sounds(array.array("h", chunk)):
             self.quiet_s += FRAME_S
             if self.dead_air and self.index + 1 < len(self.sources):
                 self._fail(now)

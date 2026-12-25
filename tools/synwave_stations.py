@@ -12,8 +12,9 @@ For each station it takes a stream (with a backup address and a fallback file), 
 DAB+ encoder with the title of the stream as dynamic label and the logo as slide, and runs synwave_chain.py with the
 multiplex that follows from the list, which writes ETI and EDI. A small API on the loopback address adds, changes and
 removes stations, gives the levels and the audio of each one, and plays one on the audio output of this computer.
-The encoder is ODR-AudioEnc with ODR-PadEnc (programs of Opendigitalradio that the user installs), or a command of the
-user. Nothing is transmitted: there is no radio output here. See docs/STATIONS.md."""
+The encoder is synwave-encoderd of SYNWAVE-ENCODER; ODR-AudioEnc with ODR-PadEnc (programs of Opendigitalradio that the
+user installs) can be chosen for the service or for a station and take over when ours is missing or keeps failing; or a
+command of the user. Nothing is transmitted: there is no radio output here. See docs/STATIONS.md."""
 from __future__ import annotations
 
 import array
@@ -25,6 +26,8 @@ import os
 import queue
 import re
 import shlex
+import shutil
+import socket
 import signal
 import subprocess
 import sys
@@ -42,6 +45,7 @@ import station_audio as audio  # noqa: E402
 import station_model as model  # noqa: E402
 import station_net as net  # noqa: E402
 from station_text import dab_label  # noqa: E402
+from synwave_chain import find_program  # noqa: E402
 
 LOGO_MAX = 2 * 1024 * 1024  # bytes of a picture given as logo
 SLIDE_MAX = 50 * 1024  # bytes of a slide of the simple profile
@@ -52,6 +56,10 @@ PREVIEW_S = 60.0  # how long a stream is listened to before it is added
 PAD_BYTES = 58
 SBR_ALWAYS_MAX = 48  # DAB+ up to this bit rate is always coded with SBR; parametric stereo only when chosen
 STUCK_S = 10.0  # a program that takes no audio for this long is started again
+FAILURES_MAX = 3  # our encoder ending or standing still this many times in a row: ODR-AudioEnc takes the station
+STEADY_ENCODER_S = 60.0  # running this long, the failures before are forgotten
+ENCODER_BUFFER_MS = 500  # audio our encoder keeps waiting, so that a busy computer does not leave gaps
+SBR_AUTO_MAX = 80  # our encoder is told to use SBR up to this bit rate, as ODR-AudioEnc chooses by itself
 LOGO_RETRY_S = 300.0
 
 
@@ -61,13 +69,16 @@ class ConfigError(Exception):
 
 DEFAULTS = {
     "data_dir": "stations-out", "seed_file": "", "listen": "127.0.0.1:8480", "token_file": "", "statistics_file": "",
-    "encoder": "odr", "encoder_command": "", "audioenc_program": "odr-audioenc", "padenc_program": "odr-padenc",
+    "encoder": "synwave", "encoder_fallback": "on", "encoderd_program": "synwave-encoderd",
+    "encoder_input_port_base": "9301", "encoder_command": "", "audioenc_program": "odr-audioenc", "padenc_program": "odr-padenc",
     "ffmpeg_program": "ffmpeg", "monitor_program": "aplay", "monitor_device": "default", "mux_program": "synwave-muxd",
     "chain_program": "", "encoder_port_base": "9001", "ensemble_id": "E5F0", "ensemble_label": "SYNWAVE TEST",
     "ensemble_short_label": "SYNWAVE", "ecc": "E2", "lto_half_hours": "auto", "eti_tcp_listen": "127.0.0.1:9101",
     "edi_tcp_listen": "127.0.0.1:9100", "edi_udp": "", "channel": "12B", "retry_s": "2", "retry_max_s": "120",
     "probe_s": "30", "probe_max_s": "300", "stall_s": "8", "dead_air_s": "30", "private_networks": "",
+    "write_eti_file": "on", "write_edi_file": "on",
 }
+SWITCH = {"on": True, "true": True, "yes": True, "1": True, "off": False, "false": False, "no": False, "0": False}
 
 
 def load_config(path: Path) -> dict:
@@ -91,10 +102,13 @@ def load_config(path: Path) -> dict:
     values["chain_program"] = values["chain_program"] or str(Path(__file__).resolve().parent / "synwave_chain.py")
     values["token_file"] = values["token_file"] or str(Path(values["data_dir"]) / "api-token")
     values["statistics_file"] = values["statistics_file"] or str(Path(values["data_dir"]) / "statistics.json")
-    if values["encoder"] not in ("odr", "custom", "none"):
-        raise ConfigError("encoder is odr, custom or none")
+    if values["encoder"] not in model.ENCODERS + ("custom", "none"):
+        raise ConfigError("encoder is synwave, odr, custom or none")
     if values["encoder"] == "custom" and not values["encoder_command"]:
         raise ConfigError("encoder = custom needs encoder_command")
+    for key in ("write_eti_file", "write_edi_file", "encoder_fallback"):
+        if values[key].lower() not in SWITCH:
+            raise ConfigError(f"{key} is on or off")
     host, _, port = values["listen"].rpartition(":")
     if host not in ("127.0.0.1", "::1", "localhost") or not port.isdigit():
         raise ConfigError("listen is a loopback address and a port: the API is for the server of this computer")
@@ -102,7 +116,7 @@ def load_config(path: Path) -> dict:
         net.Policy.parse(values["private_networks"])
     except ValueError as error:
         raise ConfigError(f"private_networks: addresses or networks such as 192.168.1.0/24 ({error})") from error
-    for key in ("encoder_port_base", "retry_s", "retry_max_s", "probe_s", "probe_max_s", "stall_s", "dead_air_s"):
+    for key in ("encoder_port_base", "encoder_input_port_base", "retry_s", "retry_max_s", "probe_s", "probe_max_s", "stall_s", "dead_air_s"):
         if not values[key].isdigit() or int(values[key]) < 1:
             raise ConfigError(f"{key} is a whole number above 0")
     return values
@@ -187,6 +201,86 @@ class Sink:
                 pass
 
 
+class NativeSink(Sink):
+    """synwave-encoderd: it takes the PCM on a TCP port of the loopback instead of its standard input, says in its status
+    file how many frames it has made, and is counted as failing when it ends or stands still soon after it was started."""
+
+    def __init__(self, command: list, cwd: str, port: int, status_file: Path):
+        super().__init__(command, cwd)
+        self.port, self.status_file = port, status_file
+        self.failures = 0
+        self.replaceable = True  # whether another encoder can take over; if not, ours is started again and again
+        self.began = 0.0
+        self.frames = None
+        self.moved = 0.0
+
+    @property
+    def broken(self) -> bool:
+        return self.failures >= FAILURES_MAX
+
+    def supervise(self) -> None:
+        now = time.monotonic()
+        if self.running():
+            self._watch(now)
+        elif self.process is not None and self.began:
+            self.failures = 1 if now - self.began >= STEADY_ENCODER_S else self.failures + 1
+            self.began = 0.0
+        elif self.process is None and now >= self.due and self.error:
+            self.failures += 1  # it could not be started at all
+        if self.closed or self.running() or now < self.due or (self.broken and self.replaceable):
+            return
+        self.due = now + 3.0
+        self.status_file.unlink(missing_ok=True)
+        try:
+            self.process = subprocess.Popen(self.command, stdin=subprocess.DEVNULL, cwd=self.cwd, stdout=subprocess.DEVNULL)
+        except OSError as error:
+            self.error = str(error)
+            return
+        self.error = ""
+        self.full_since = None
+        self.starts += 1
+        self.began = self.moved = now
+        self.frames = None
+        while not self.queue.empty():
+            self.queue.get_nowait()
+        threading.Thread(target=self._write, args=(self.process,), daemon=True).start()
+
+    def _watch(self, now: float) -> None:
+        try:
+            frames = json.loads(self.status_file.read_text(encoding="utf-8")).get("frames")
+        except (OSError, ValueError, AttributeError):
+            frames = self.frames
+        if frames != self.frames:
+            self.frames, self.moved = frames, now
+        stuck = self.full_since is not None and now - self.full_since > STUCK_S
+        if stuck or now - self.moved > STUCK_S:
+            self.process.kill()
+            self.full_since = None
+
+    def stopped_on_purpose(self) -> None:
+        self.began = 0.0
+
+    def _write(self, process) -> None:
+        link = None
+        while not self.closed and process.poll() is None:
+            try:
+                if link is None:
+                    try:
+                        link = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+                    except OSError:
+                        time.sleep(0.1)  # it is still starting
+                        continue
+                link.sendall(self.queue.get(timeout=0.5))
+            except queue.Empty:
+                continue
+            except OSError:
+                if link is not None:
+                    link.close()
+                link = None
+        if link is not None:
+            link.close()
+
+
 class Companion:
     """A program beside the encoder (the PAD encoder): started again when it ends."""
 
@@ -214,9 +308,47 @@ class Companion:
         self.process = None
 
 
+def installed(config: dict) -> dict:
+    """Which of the encoders this service can start are on this computer."""
+    def there(name: str) -> bool:
+        return shutil.which(find_program(config[name])) is not None
+
+    return {"synwave": there("encoderd_program"), "odr": there("audioenc_program") and there("padenc_program")}
+
+
+def encoder_of(config: dict, item: dict, general: str, available: dict) -> tuple:
+    """(encoder that a station uses, why it is not the one asked for: "" or "not_installed")."""
+    wanted = item.get("encoder") or general or config["encoder"]
+    if wanted == "synwave" and not available["synwave"] and available["odr"] and SWITCH[config["encoder_fallback"].lower()]:
+        return "odr", "not_installed"
+    return wanted, ""
+
+
+def native_settings(config: dict, item: dict) -> str:
+    """The settings file of synwave-encoderd of one station; its paths are in the folder of the station."""
+    mode = item["channel_mode"]
+    lines = [f"source = {'mp2' if item['codec'] == 'dab' else 'aac'}", f"bitrate_kbps = {item['bitrate_kbps']}",
+             f"subchannel_id = {item['id']}", f"channel_mode = {mode}"]
+    if item["codec"] == "dab+" and (asks_sbr(item) or item["bitrate_kbps"] <= SBR_AUTO_MAX):
+        lines.append("sbr = on")
+    port = int(config["encoder_port_base"]) + item["id"]
+    listen = int(config["encoder_input_port_base"]) + item["id"]
+    lines += [f"dab_input = tcp:127.0.0.1:{listen}", "dab_input_format = s16",
+              f"dab_input_channels = {channels_of(item)}", "dab_input_drift = on", f"dab_input_buffer_ms = {ENCODER_BUFFER_MS}",
+              f"edi_connect = 127.0.0.1:{port}", "pad_file = pad.conf", "dls_file = dls.txt", "slides_dir = slides",
+              "slide_seconds = 10", "state_file = mot.state", "status_file = encoder.json", "status_interval_ms = 1000",
+              "pace = realtime"]
+    return "\n".join(lines) + "\n"
+
+
+def native_pad(item: dict) -> str:
+    """The label is the line of dls.txt; this text is only there until it is read."""
+    return f"xpad = variable\nsubfield_bytes = 16\ncharset = ebu\ndl_plus = true\ntext = {item['label']}\n"
+
+
 def sbr_available(config: dict) -> bool:
-    """Whether the configured encoder can be told to use SBR: ODR-AudioEnc, or a command that takes {sbr}."""
-    return config["encoder"] == "odr" or (config["encoder"] == "custom" and "{sbr}" in config["encoder_command"])
+    """Whether the configured encoder can be told to use SBR: ours, ODR-AudioEnc, or a command that takes {sbr}."""
+    return config["encoder"] in model.ENCODERS or (config["encoder"] == "custom" and "{sbr}" in config["encoder_command"])
 
 
 def asks_sbr(item: dict) -> bool:
@@ -230,7 +362,7 @@ def channel_modes(config: dict) -> dict:
     """What the configured encoder can be told, per coding: ODR-AudioEnc all of them; a command of the user what its
     placeholders allow; nothing without an encoder."""
     command = config["encoder_command"]
-    if config["encoder"] == "odr" or (config["encoder"] == "custom" and "{channel_mode}" in command):
+    if config["encoder"] in model.ENCODERS or (config["encoder"] == "custom" and "{channel_mode}" in command):
         return {codec: list(modes) for codec, modes in model.CHANNEL_MODES.items()}
     if config["encoder"] == "custom" and "{channels}" in command:
         return {codec: ["stereo", "mono"] for codec in model.CODECS}
@@ -250,17 +382,20 @@ def downmix(chunk: bytes) -> bytes:
 DAB_MODE = {"stereo": "s", "joint_stereo": "j", "dual_mono": "d", "mono": "m"}
 
 
-def encoder_commands(config: dict, item: dict, run: Path) -> tuple:
-    """(command of the encoder or None, command of the PAD encoder or None) for one station."""
+def encoder_commands(config: dict, item: dict, run: Path, kind: str = "") -> tuple:
+    """(command of the encoder or None, command of the PAD encoder or None) for one station with the encoder `kind`."""
+    kind = kind or item.get("encoder") or config["encoder"]
     port = int(config["encoder_port_base"]) + item["id"]
     pad = f"synwave{os.getpid()}s{item['id']}"
     values = {"bitrate": item["bitrate_kbps"], "port": port, "pad_id": pad, "id": item["id"],
               "dls": str(run / "dls.txt"), "slides": str(run / "slides"), "sbr": int(asks_sbr(item)), "codec": item["codec"],
               "ps": int(item["channel_mode"] == "parametric_stereo"), "channels": channels_of(item),
               "channel_mode": item["channel_mode"]}
-    if config["encoder"] == "none" or item["external_encoder"]:
+    if kind == "none" or item["external_encoder"]:
         return None, None
-    if config["encoder"] == "custom":
+    if kind == "synwave":
+        return [find_program(config["encoderd_program"]), "--config", str(run / "encoder.conf")], None
+    if kind == "custom":
         return [part.format(**values) for part in shlex.split(config["encoder_command"])], None
     encoder = [config["audioenc_program"], "-i", "-", "-f", "raw", "-b", str(item["bitrate_kbps"]), "-r", "48000",
                "-c", str(channels_of(item)), "-e", f"tcp://127.0.0.1:{port}", "-p", str(PAD_BYTES), "-P", pad]
@@ -355,9 +490,9 @@ class Channel:
         self.external = bool(item["external_encoder"])
         self.selector = ExternalInput() if self.external else service.selector(sources, item["loudness"], item["tls_verify"])
         self.meter = audio.Meter()
-        command, padder = encoder_commands(config, item, self.run)
-        self.encoder = None if command is None else Sink(command, cwd=str(self.run))
-        self.padder = None if padder is None else Companion(padder, str(self.run))
+        self.encoder = self.padder = None
+        self.encoder_kind, self.fallback = "", ""
+        self.make_encoder()
         self.listeners: list = []
         self.label = None
         self.logo_url = ""
@@ -366,6 +501,31 @@ class Channel:
         if not self.external:  # the label and the picture are then those of the external encoder
             self.write_label()
             threading.Thread(target=service.slides, args=(item["id"],), daemon=True).start()
+
+    def make_encoder(self, failed: bool = False) -> None:
+        """The encoder of this station and its PAD encoder; `failed`: ours keeps failing and ODR-AudioEnc takes over."""
+        config, item = self.service.config, self.item
+        for program in (self.encoder, self.padder):
+            if program is not None:
+                program.close()
+        kind, why = encoder_of(config, item, self.service.store.encoder, self.service.available)
+        if failed:
+            kind, why = "odr", "failed"
+        self.encoder_kind, self.fallback = ("", "") if self.external or kind == "none" else (kind, why)
+        command, padder = encoder_commands(config, item, self.run, kind)
+        if command is None:
+            self.encoder = None
+        elif kind == "synwave":
+            model.write_text(self.run / "encoder.conf", native_settings(config, item))
+            model.write_text(self.run / "pad.conf", native_pad(item))
+            self.encoder = NativeSink(command, str(self.run), int(config["encoder_input_port_base"]) + item["id"],
+                                      self.run / "encoder.json")
+        else:
+            self.encoder = Sink(command, cwd=str(self.run))
+        self.padder = None if padder is None else Companion(padder, str(self.run))
+        if self.fallback:
+            print(f"synwave-stations: station {item['id']}: our encoder "
+                  f"{'keeps failing' if why == 'failed' else 'is not installed'}: ODR-AudioEnc is used", file=sys.stderr)
 
     @property
     def title(self) -> str:
@@ -399,6 +559,11 @@ class Channel:
 
     def housekeeping(self) -> None:
         if self.service.store.output:
+            if isinstance(self.encoder, NativeSink):
+                self.encoder.replaceable = (self.service.available["odr"]
+                                            and SWITCH[self.service.config["encoder_fallback"].lower()])
+                if self.encoder.broken and self.encoder.replaceable:
+                    self.make_encoder(failed=True)
             for program in (self.encoder, self.padder):
                 if program is not None:
                     program.supervise()
@@ -432,6 +597,8 @@ class Channel:
             found.append({"code": on_air.upper(), "severity": "warning"})
         if self.selector.dead_air:
             found.append({"code": "DEAD_AIR", "severity": "warning"})
+        if self.fallback:
+            found.append({"code": "ENCODER_FALLBACK", "severity": "warning", "reason": self.fallback})
         if not self.service.store.output:
             return found  # no encoder runs while the output is stopped
         if self.external:
@@ -461,6 +628,9 @@ class Channel:
                     except (OSError, subprocess.SubprocessError):
                         pass
                     program.process, program.due = None, 0.0
+                    if isinstance(program, NativeSink):
+                        program.stopped_on_purpose()
+                        program.failures = 0
             elif program is not None:
                 program.close()
 
@@ -521,6 +691,7 @@ class Service:
         self.lock = threading.RLock()
         self.render_lock = threading.Lock()  # rendering a slide must not hold up the clock
         self.channels: dict = {}
+        self.available = installed(config)
         self.events: deque = deque(maxlen=EVENTS_KEPT)
         self.stopping = threading.Event()
         self.chain = None
@@ -570,7 +741,7 @@ class Service:
         mode = data.get("channel_mode")
         codec = data.get("codec", before.get("codec", "dab+"))
         if mode not in (None, "stereo") and mode != before.get("channel_mode"):
-            if mode not in channel_modes(self.config).get(codec, []):
+            if mode not in channel_modes(self.general()).get(codec, []):
                 raise model.StationError("channel_mode", "the encoder of this service does not take it", "channel_mode")
         external = data.get("external_encoder")
         if isinstance(external, str) and external.strip():
@@ -582,10 +753,12 @@ class Service:
         """The TCP ports of this service: its API, the live outputs and the inputs of its own encoders."""
         config = self.config
         ports = {config["listen"], config["eti_tcp_listen"], config["edi_tcp_listen"]}
+        inputs = {int(config["encoder_input_port_base"]) + item["id"] for item in self.store.stations
+                  if not item["external_encoder"] and item["id"] != ident}
         found = {int(text.rpartition(":")[2]) for text in ports if text.rpartition(":")[2].isdigit()}
         base = int(config["encoder_port_base"])
         found |= {base + item["id"] for item in self.store.stations if not item["external_encoder"] and item["id"] != ident}
-        return found
+        return found | inputs
 
     def external_blocked(self, item: dict) -> str:
         """Why the multiplexer is not listening for the external encoder of a station; empty when it is."""
@@ -606,13 +779,52 @@ class Service:
             self.chain_due = 0.0
             return {"network": network}
 
+    def set_encoder(self, data: dict) -> dict:
+        """{"encoder": "synwave" | "odr" | ""}: the general encoder of the stations that do not name one; "": the one of
+        the settings file."""
+        choice = data.get("encoder")
+        if set(data) != {"encoder"} or choice not in model.ENCODERS + ("",):
+            raise model.StationError("encoder", "synwave, odr or empty", "encoder")
+        with self.lock:
+            self.store.encoder = choice
+            self.store.save()
+            self.available = installed(self.config)
+            for channel in self.channels.values():
+                channel.make_encoder()
+            return {"encoder": choice or self.config["encoder"]}
+
+    def files(self) -> dict:
+        """Whether ETI and EDI are written to files: what a person chose, else the settings file."""
+        return {name: self.store.files.get(name, SWITCH[self.config[f"write_{name}_file"].lower()])
+                for name in model.OUTPUT_FILES}
+
+    def set_files(self, data: dict) -> dict:
+        """{"eti": false, "edi": true}; what is not named stays as it was."""
+        with self.lock:
+            unknown = sorted(set(data) - set(model.OUTPUT_FILES))
+            if unknown:
+                raise model.StationError(unknown[0], "eti or edi", "files")
+            for name, value in data.items():
+                if not isinstance(value, bool):
+                    raise model.StationError(name, "true or false", "boolean")
+            self.store.files.update(data)
+            self.store.save()
+            self.chain_due = 0.0
+            return {"files": self.files()}
+
+    def general(self) -> dict:
+        """The settings with the general encoder in force: what a person chose, else the settings file."""
+        return {**self.config, "encoder": self.store.encoder or self.config["encoder"]}
+
     def outputs(self) -> dict:
-        """Where ETI and EDI go; an empty text for an output that is not set."""
+        """Where ETI and EDI go; an empty text for an output that is not set or switched off."""
         config, chain = self.config, self.data / "chain"
         udp = [config["edi_udp"]] if config["edi_udp"] else []
         udp += [f"{item['address']}:{item['port']}" for item in self.store.network["destinations"]
                 if item["enabled"] and item["kind"] == "udp"]
-        return {"eti_file": str(chain / "out.eti"), "edi_file": str(chain / "out.edi"),
+        files = self.files()
+        return {"eti_file": str(chain / "out.eti") if files["eti"] else "",
+                "edi_file": str(chain / "out.edi") if files["edi"] else "",
                 "eti_tcp_listen": config["eti_tcp_listen"], "edi_tcp_listen": config["edi_tcp_listen"], "edi_udp": ", ".join(udp)}
 
     def add(self, data: dict) -> dict:
@@ -854,7 +1066,8 @@ class Service:
         active = [item for item in self.store.stations if item["enabled"]]
         multiplex = model.multiplex_text(naming, active)
         lines = ["multiplex_file = multiplex.conf", f"mux_program = {config['mux_program']}", "data_dir = .",
-                 f"statistics_file = {config['statistics_file']}", "mux.eti_file = out.eti", "mux.edi_file = out.edi"]
+                 f"statistics_file = {config['statistics_file']}"]
+        lines += [f"mux.{name}_file = out.{name}" for name, on in self.files().items() if on]
         for item in active:
             if not item["external_encoder"]:
                 lines.append(f"source.{item['id']} = tcp:127.0.0.1:{int(config['encoder_port_base']) + item['id']}")
@@ -933,13 +1146,14 @@ class Service:
                 channel = self.channels.get(item["id"])
                 entry = {**item, "capacity_units": model.units(item), "logo": self.logo(item["id"])[0], "on_air": "off", "title": "", "label_on_air": "",
                          "levels": None, "mux_input": None, "switches": 0, "stream_name": "", "stream_genre": "",
-                         "tls": model.tls_state(item),
+                         "tls": model.tls_state(item), "encoder_in_use": "",
                          "alarms": []}
                 if channel is not None:
                     decoder = channel.selector.decoder
                     headers = decoder.headers if decoder is not None else {}
                     entry["tls"] = model.tls_state(item, getattr(decoder, "hls", False))
-                    entry.update(on_air=channel.selector.on_air, title=channel.title, label_on_air=channel.label or "",
+                    entry.update(encoder_in_use=channel.encoder_kind,
+                                 on_air=channel.selector.on_air, title=channel.title, label_on_air=channel.label or "",
                                  levels=channel.levels(), mux_input=inputs.get(item["id"]),
                                  switches=channel.selector.switches, stream_name=headers.get("icy-name", ""),
                                  stream_genre=headers.get("icy-genre", ""), alarms=channel.alarms(inputs.get(item["id"])))
@@ -949,11 +1163,13 @@ class Service:
                 alarms.append({"code": "CHAIN", "severity": "critical", "station": None})
             return {"service": "synwave-stations", "timestamp": now_text(),
                     # Software on this computer with real audio; there is no radio output.
-                    "on_air_rf": False, "channel": self.config["channel"], "encoder": self.config["encoder"],
-                    "sbr_available": sbr_available(self.config),
+                    "on_air_rf": False, "channel": self.config["channel"],
+                    "encoder": self.store.encoder or self.config["encoder"], "encoders": self.available,
+                    "sbr_available": sbr_available(self.general()),
                     "tls_switch": True,  # each station takes tls_verify
-                    **({"channel_modes": channel_modes(self.config)} if channel_modes(self.config) else {}),
+                    **({"channel_modes": channel_modes(self.general())} if channel_modes(self.general()) else {}),
                     "external_inputs": list(model.EXTERNAL_KINDS), "network": self.store.network, "outputs": self.outputs(),
+                    "files": self.files(),
                     "ensemble": self.naming(), "mode": "I", "output": self.store.output,
                     "setup": {"name": self.store.setup, "modified": modified}, "setups": self.saved,
                     "preview": None if self.preview is None else self.preview.report(),
@@ -1101,6 +1317,10 @@ def handler_of(service: Service, token: str):
                     return self.answer(200, service.set_ensemble(self.json_body()))
                 if method == "PUT" and path == "/network":
                     return self.answer(200, service.set_network(self.json_body()))
+                if method == "PUT" and path == "/encoder":
+                    return self.answer(200, service.set_encoder(self.json_body()))
+                if method == "PUT" and path == "/files":
+                    return self.answer(200, service.set_files(self.json_body()))
                 if method == "POST" and path == "/output":
                     service.set_output(self.json_body().get("running"))
                     return self.answer(200, {"output": service.store.output})

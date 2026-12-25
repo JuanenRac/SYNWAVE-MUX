@@ -441,7 +441,7 @@ def main() -> None:
         fail("the memory of all processes grows")
     time.sleep(2)
     left = [pid for (pid, name) in cpu if pid != service.pid and Path(f"/proc/{pid}/stat").exists()
-            and name in ("ffmpeg", "odr-audioenc", "odr-padenc", "synwave-muxd")]
+            and name in ("ffmpeg", "synwave-encoder", "synwave-encoderd", "odr-audioenc", "odr-padenc", "synwave-muxd")]
     if left:
         fail(f"programs still run after the service ended: {left[:10]}")
     print("SOAK=PASS")

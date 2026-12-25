@@ -12,6 +12,7 @@ import array
 import http.client
 import io
 import json
+import math
 import subprocess
 import ssl
 import shutil
@@ -132,7 +133,7 @@ class Editing(unittest.TestCase):
                 model.station(self.station(**change), 1)
             self.assertEqual(raised.exception.code, code)
         self.assertEqual(model.station(self.station(bitrate_kbps=104), 1)["bitrate_kbps"], 104)
-        config = dict(stations.DEFAULTS)
+        config = dict(stations.DEFAULTS, encoder="odr")
         self.assertIn("--dab", stations.encoder_commands(config, mp2, Path("run"))[0])
 
     def test_the_ensemble_is_checked(self):
@@ -212,6 +213,92 @@ class FakeDecoder:
 
     def stop(self):
         self.stopped = True
+
+
+class Measuring(unittest.TestCase):
+    def test_dead_air_is_told_as_by_looking_at_every_sample(self):
+        for length in (2, 200, audio.LOOK_FIRST, 2304):
+            for value, at in ((0, 0), (32, 1), (-32, 1), (33, length - 1), (-33, length - 1), (32767, length // 2), (-32768, 0)):
+                samples = array.array("h", bytes(2 * length))
+                samples[at] = value
+                self.assertEqual(audio.sounds(samples), abs(value) >= audio.QUIET_PEAK, (length, value, at))
+        self.assertFalse(audio.sounds(array.array("h")))
+
+    def test_the_meter_gives_the_exact_figures(self):
+        samples = array.array("h", [(number * 7919) % 65536 - 32768 for number in range(audio.CHUNK // 2)])
+        meter = audio.Meter()
+        meter.add(samples.tobytes())
+        for side, key in ((samples[0::2], "l"), (samples[1::2], "r")):
+            levels = meter.levels()
+            self.assertEqual(levels[f"peak_{key}"], audio.dbfs(max(abs(value) for value in side)))
+            self.assertEqual(levels[f"rms_{key}"], audio.dbfs(math.sqrt(sum(value * value for value in side) / len(side))))
+
+
+class Encoders(unittest.TestCase):
+    """Which encoder a station gets, the settings of ours and when ODR-AudioEnc takes over."""
+
+    BOTH = {"synwave": True, "odr": True}
+
+    def station(self, **change):
+        return model.station({"name": "One", "url": "http://radio.example/a", **change}, 2)
+
+    def test_ours_is_the_one_as_shipped_and_odr_can_be_chosen(self):
+        config = dict(stations.DEFAULTS)
+        self.assertEqual(config["encoder"], "synwave")
+        command, padder = stations.encoder_commands(config, self.station(), Path("run"))
+        self.assertIn("synwave-encoderd", command[0])
+        self.assertIsNone(padder)  # label and slides are its own
+        self.assertEqual(stations.encoder_of(config, self.station(), "", self.BOTH), ("synwave", ""))
+        self.assertEqual(stations.encoder_of(config, self.station(), "odr", self.BOTH), ("odr", ""))
+        self.assertEqual(stations.encoder_of(config, self.station(encoder="synwave"), "odr", self.BOTH), ("synwave", ""))
+        self.assertEqual(stations.encoder_of(config, self.station(encoder="odr"), "", self.BOTH), ("odr", ""))
+        with self.assertRaises(model.StationError) as refused:
+            self.station(encoder="other")
+        self.assertEqual(refused.exception.code, "encoder")
+
+    def test_odr_takes_over_when_ours_is_not_installed_unless_switched_off(self):
+        config, only_odr = dict(stations.DEFAULTS), {"synwave": False, "odr": True}
+        self.assertEqual(stations.encoder_of(config, self.station(), "", only_odr), ("odr", "not_installed"))
+        self.assertEqual(stations.encoder_of(config, self.station(), "", {"synwave": False, "odr": False}), ("synwave", ""))
+        config["encoder_fallback"] = "off"
+        self.assertEqual(stations.encoder_of(config, self.station(), "", only_odr), ("synwave", ""))
+
+    def test_the_settings_of_ours_follow_the_station(self):
+        config = dict(stations.DEFAULTS)
+        text = stations.native_settings(config, self.station())
+        for line in ("source = aac", "bitrate_kbps = 96", "channel_mode = stereo", "edi_connect = 127.0.0.1:9003",
+                     "dab_input = tcp:127.0.0.1:9303", "dab_input_channels = 2", "dls_file = dls.txt", "slides_dir = slides"):
+            self.assertIn(line + "\n", text)
+        self.assertNotIn("sbr", text)  # at 96 kbit/s only when asked
+        self.assertIn("sbr = on", stations.native_settings(config, self.station(sbr=True)))
+        self.assertIn("sbr = on", stations.native_settings(config, self.station(bitrate_kbps=64)))
+        mono = stations.native_settings(config, self.station(channel_mode="mono"))
+        self.assertIn("dab_input_channels = 1", mono)
+        dab = stations.native_settings(config, self.station(codec="dab", bitrate_kbps=128, channel_mode="joint_stereo"))
+        self.assertIn("source = mp2", dab)
+        self.assertNotIn("sbr", dab)
+        self.assertIn("charset = ebu", stations.native_pad(self.station()))
+
+    def test_ending_again_and_again_counts_as_failing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            sink = stations.NativeSink([sys.executable, "-c", "pass"], folder, 1, Path(folder) / "encoder.json")
+            try:
+                for _ in range(stations.FAILURES_MAX + 1):
+                    sink.due = 0.0
+                    sink.supervise()
+                    if sink.process is not None:
+                        sink.process.wait(30)
+                self.assertTrue(sink.broken)
+                starts = sink.starts
+                sink.due = 0.0
+                sink.supervise()
+                self.assertEqual(sink.starts, starts)  # not started again: the other encoder takes the station
+                sink.replaceable = False  # no other encoder: ours is tried again
+                sink.due = 0.0
+                sink.supervise()
+                self.assertEqual(sink.starts, starts + 1)
+            finally:
+                sink.close()
 
 
 class Order(unittest.TestCase):
@@ -304,7 +391,7 @@ class Parts(unittest.TestCase):
 
     def test_the_commands_of_the_encoder(self):
         item = model.station({"name": "One", "url": "http://example.org/1"}, 2)
-        config = dict(stations.DEFAULTS)
+        config = dict(stations.DEFAULTS, encoder="odr")
         encoder, padder = stations.encoder_commands(config, item, Path("run"))
         self.assertEqual(encoder[0], "odr-audioenc")
         self.assertIn("tcp://127.0.0.1:9003", encoder)
@@ -315,7 +402,7 @@ class Parts(unittest.TestCase):
         self.assertEqual(stations.encoder_commands(config, item, Path("run")), (["mine", "--rate", "96", "--to", "9003"], None))
 
     def test_sbr_is_off_as_shipped_and_reaches_an_encoder_that_can_take_it(self):
-        config = dict(stations.DEFAULTS)
+        config = dict(stations.DEFAULTS, encoder="odr")
         off = model.station({"name": "One", "url": "http://radio.example/a"}, 1)
         on = model.station({"name": "One", "url": "http://radio.example/a", "sbr": True}, 1)
         self.assertIs(off["sbr"], False)
@@ -607,7 +694,7 @@ class LongRunning(unittest.TestCase):
         self.assertEqual(array.array("h", audio.stretch(piece, 1)).tolist(), [500, 500, 0, 1, 0, 1, 300, 300])
 
     def test_parametric_stereo_is_only_used_when_chosen(self):
-        config = dict(stations.DEFAULTS)
+        config = dict(stations.DEFAULTS, encoder="odr")
         custom = dict(config, encoder="custom", encoder_command="mine --sbr={sbr} --ps={ps}")
         for bitrate, mode, sbr, options in ((32, "stereo", False, ["--sbr"]), (48, "stereo", True, ["--sbr"]),
                                             (48, "mono", False, ["--sbr"]), (56, "stereo", False, []),
@@ -622,7 +709,7 @@ class LongRunning(unittest.TestCase):
             self.assertEqual(stations.encoder_commands(custom, item, Path("run"))[0], ["mine", *expected])
 
     def test_channel_modes_are_those_the_encoder_takes(self):
-        config = dict(stations.DEFAULTS)
+        config = dict(stations.DEFAULTS, encoder="odr")
         self.assertEqual(stations.channel_modes(config),
                          {"dab+": ["stereo", "mono", "parametric_stereo"], "dab": ["stereo", "joint_stereo", "dual_mono", "mono"]})
         for mode, letter in (("stereo", "s"), ("joint_stereo", "j"), ("dual_mono", "d"), ("mono", "m")):
@@ -806,6 +893,37 @@ class Api(unittest.TestCase):
         self.ask("POST", "/stations", {"name": "One", "url": "http://127.0.0.1:1/a"})
         status, body = self.ask("PUT", "/stations/1", {"channel_mode": "mono"})
         self.assertEqual((status, json.loads(body)["code"]), (400, "channel_mode"))
+
+    def test_writing_eti_and_edi_to_files_can_be_switched_off(self):
+        self.ask("POST", "/stations", {"name": "One", "url": "http://127.0.0.1:1/a"})
+        self.assertEqual(json.loads(self.ask("GET", "/status")[1])["files"], {"eti": True, "edi": True})  # as shipped
+        status, body = self.ask("PUT", "/files", {"eti": False})
+        self.assertEqual((status, json.loads(body)["files"]), (200, {"eti": False, "edi": True}))
+        settings = self.service.chain_settings()[1]
+        self.assertNotIn("mux.eti_file", settings)
+        self.assertIn("mux.edi_file = out.edi", settings)
+        self.assertEqual(self.ask("PUT", "/files", {"edi": False})[0], 200)
+        report = json.loads(self.ask("GET", "/status")[1])
+        self.assertEqual((report["outputs"]["eti_file"], report["outputs"]["edi_file"]), ("", ""))
+        self.assertEqual(report["outputs"]["eti_tcp_listen"], "127.0.0.1:9101")  # the live outputs go on
+        self.assertNotIn("_file = out.", self.service.chain_settings()[1])
+        self.assertEqual(model.Store(self.service.store.path).files, {"eti": False, "edi": False})
+        for value, code in (({"eti": "no"}, "boolean"), ({"wav": True}, "files")):
+            status, body = self.ask("PUT", "/files", value)
+            self.assertEqual((status, json.loads(body)["code"]), (400, code))
+        self.service.store.files = {}
+        self.service.config["write_eti_file"] = "off"  # the settings file, when nothing was chosen
+        self.assertEqual(self.service.files(), {"eti": False, "edi": True})
+
+    def test_the_general_encoder_is_chosen_from_the_interface_and_kept(self):
+        self.assertIn(self.ask("PUT", "/encoder", {"encoder": "odr"})[0], (200,))
+        self.assertEqual(json.loads(self.ask("GET", "/status")[1])["encoder"], "odr")
+        self.assertEqual(model.Store(self.service.store.path).encoder, "odr")
+        self.assertEqual(self.ask("PUT", "/encoder", {"encoder": ""})[0], 200)
+        self.assertEqual(json.loads(self.ask("GET", "/status")[1])["encoder"], self.service.config["encoder"])
+        for value in ({"encoder": "custom"}, {}, {"encoder": "odr", "other": 1}):
+            status, body = self.ask("PUT", "/encoder", value)
+            self.assertEqual((status, json.loads(body)["code"]), (400, "encoder"), value)
 
     def test_only_names_change_without_stopping_the_multiplexer(self):
         class Running:
