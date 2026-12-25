@@ -115,7 +115,8 @@ def multiplex_sub_channels(text: str) -> dict:
 
 
 class Config:
-    def __init__(self, path: Path, multiplex_override: Path = None, network_override: dict = None):
+    def __init__(self, path: Path, multiplex_override: Path = None, network_override: dict = None,
+                 sources_override: list = None):
         self.folder = path.resolve().parent
         self.path = path
         self.multiplex_file = None
@@ -135,6 +136,9 @@ class Config:
         self.channel_modes: dict = {}
         self.sbr: dict = {}
         self.silence_after: dict = {}
+        self.tls_verify: dict = {}
+        self.audio_dir = None  # the only folder a file: or sdp: source of the apply file is read from
+        self.chosen = sources_override  # the sources of the apply file, which take the place of those of this file
         self.mux_settings: dict = {}
         try:
             text = path.read_text(encoding="utf-8")
@@ -155,6 +159,8 @@ class Config:
                 data_dir = value
             elif key == "statistics_file" and value:
                 statistics = value
+            elif key == "audio_dir":
+                self.audio_dir = self.input_path(value) if value else None
             elif key == "apply_file":
                 self.apply_file = self.input_path(value) if value else None
             elif key in self.numbers:
@@ -162,10 +168,15 @@ class Config:
                 if not value.isdigit() or not low <= int(value) <= high:
                     raise ConfigError(where + f"{key} must be from {low} to {high}")
                 self.numbers[key] = int(value)
-            elif (dot and name in ("source", "pad_file", "slides_dir", "channel_mode", "sbr", "silence_after_s")
+            elif (dot and name in ("source", "pad_file", "slides_dir", "channel_mode", "sbr", "silence_after_s",
+                              "tls_verify")
                   and rest.isdigit() and int(rest) <= 63 and value):
                 ident = int(rest)
-                if name == "sbr":
+                if name == "tls_verify":
+                    if value not in ("on", "off"):
+                        raise ConfigError(where + f"{key} is on or off")
+                    self.tls_verify[ident] = value == "on"
+                elif name == "sbr":
                     if value not in ("on", "off"):
                         raise ConfigError(where + f"{key} is on or off")
                     self.sbr[ident] = value
@@ -191,6 +202,14 @@ class Config:
                 raise ConfigError(where + "unknown key or empty value: " + key)
         if self.multiplex_file is None:
             raise ConfigError("multiplex_file is missing")
+        for ident, on in self.tls_verify.items():
+            source = self.sources.get(ident, ("none", None))[1]
+            if not isinstance(source, chain_audio.AudioSource):
+                if ident not in {item["subchannel"] for item in self.chosen or []}:
+                    raise ConfigError(f"tls_verify.{ident} goes with source.{ident} = aac: or mp2:")
+            else:
+                source.tls_verify = on
+        self.file_audio = self.audio_settings()  # as the operator wrote it
         self.operator_file = self.multiplex_file
         if multiplex_override is not None:
             self.multiplex_file = multiplex_override.resolve()
@@ -202,6 +221,8 @@ class Config:
             self.sources = {ident: source for ident, source in self.sources.items() if source[0] != "zmq"}
             for item in network_override["inputs"]:
                 self.sources[item["subchannel"]] = ("zmq", f"{item['address']}:{item['port']}")
+        for item in self.chosen or []:
+            self.choose(item, network_override)
         for key, value in self.mux_settings.items():
             if key in OUTPUT_FILE_KEYS and value:
                 self.mux_settings[key] = str((self.data_dir / value).resolve())
@@ -212,6 +233,42 @@ class Config:
 
     def input_path(self, value: str) -> Path:
         return (self.folder / value).resolve()
+
+    def choose(self, item: dict, network_override) -> None:
+        """One source of the apply file in the place of what the settings file says for its sub-channel."""
+        ident, codec, spec = item["subchannel"], item["codec"], item["input"]
+        if network_override is not None and any(entry["subchannel"] == ident for entry in network_override["inputs"]):
+            raise ConfigError(f"sub-channel {ident} has a ZeroMQ input in the network settings and a source")
+        folder = self.folder
+        if spec.startswith(("file:", "sdp:")):
+            if self.audio_dir is None:
+                raise ConfigError(f"sub-channel {ident}: files are not taken: set audio_dir in the settings of the chain")
+            folder = self.audio_dir
+            path = (folder / spec.partition(":")[2]).resolve()
+            if folder not in path.parents or not path.is_file():  # a link that leads out of the folder is refused too
+                raise ConfigError(f"sub-channel {ident}: there is no such file in the audio folder")
+        try:
+            source = chain_audio.AudioSource(codec, spec, folder, item.get("tls_verify", True))
+        except chain_audio.AudioError as error:
+            raise ConfigError(f"sub-channel {ident}: {error}") from error
+        self.sources[ident] = (codec, source)
+        for name, values in (("channel_mode", self.channel_modes), ("sbr", self.sbr), ("silence_after_s", self.silence_after)):
+            if name not in item:
+                values.pop(ident, None)
+            elif name == "sbr":
+                values[ident] = "on" if item[name] else "off"
+            else:
+                values[ident] = item[name]
+
+    def audio_settings(self) -> list:
+        """The aac: and mp2: sources as they are set, addresses included: SYNWAVE-SERVER shows those to who may configure."""
+        chosen = {item["subchannel"] for item in self.chosen or []}
+        return [{"subchannel": ident, "codec": source.codec, "input": source.value,
+                 "channel_mode": self.channel_modes.get(ident), "sbr": self.sbr.get(ident) == "on",
+                 "silence_after_s": self.silence_after.get(ident), "tls_verify": source.tls_verify,
+                 "chosen": ident in chosen}
+                for ident, source in sorted((ident, source) for ident, (kind, source) in self.sources.items()
+                                            if kind in chain_audio.CODECS)]
 
     def source(self, where: str, value: str):
         if value in ("silence", "none"):
@@ -511,6 +568,7 @@ class Chain:
                 "state": state, "uptime_s": round(now - self.began, 1),
                 # As configured when the service started; read again when the multiplexer takes changes while it runs.
                 "ensemble": self.ensemble(), "network": self.config.network,
+                "audio_settings": self.config.audio_settings(),
                 # An encoder that sends EDI over the network is an external one too.
                 # Audio coded by this service says "external" too (coded outside the multiplexer), with "codec" and "input".
                 "sources": [self.source_report(ident, kind) for ident, (kind, _) in sorted(self.config.sources.items())],
@@ -604,14 +662,31 @@ def keep_network(path: Path, network) -> None:
         replace_file(path, json.dumps(network) + "\n")
 
 
+def read_sources(path: Path):
+    """The kept sources of the apply file, or None: those of the file of the operator."""
+    value = read_status(path)
+    try:
+        return None if value is None else chain_audio.parse_chosen(value.get("sources")) or None
+    except chain_audio.AudioError:
+        return None
+
+
+def keep_sources(path: Path, sources) -> None:
+    if not sources:
+        Applier.discard(path)
+    else:
+        replace_file(path, json.dumps({"sources": sources}) + "\n")
+
+
 def operator_digest(config) -> str:
-    """Changes when a person changes the multiplex or the network settings by hand."""
+    """Changes when a person changes the multiplex, the network settings or the audio sources by hand."""
     network = "" if config.network == chain_network.empty() else json.dumps(config.network, sort_keys=True)
-    return digest(config.multiplex_text + network)
+    audio = json.dumps(config.file_audio, sort_keys=True) if config.file_audio else ""
+    return digest(config.multiplex_text + network + audio)
 
 
 class Applier:
-    """A new multiplex configuration, network settings or both, taken from apply_file and tried before they are kept.
+    """A new multiplex configuration, network settings, audio sources or all of them, taken from apply_file and tried before they are kept.
 
     The file of the operator is never written. What is applied lives in data_dir/applied and is used while the file of the
     operator stays as it was; a change of that file by hand takes its place.
@@ -627,6 +702,9 @@ class Applier:
         self.active_network = self.folder / "active.network.json"
         self.previous_network = self.folder / "previous.network.json"
         self.before_network = self.folder / "before.network.json"
+        self.active_sources = self.folder / "active.sources.json"
+        self.previous_sources = self.folder / "previous.sources.json"
+        self.before_sources = self.folder / "before.sources.json"
         self.state_file = self.folder / "state.json"
         saved = read_status(self.state_file) or {}
         self.request_id = saved.get("request_id")
@@ -640,6 +718,8 @@ class Applier:
             self.discard(self.previous)
             self.discard(self.previous_network)
             self.discard(self.active_network)
+            self.discard(self.previous_sources)
+            self.discard(self.active_sources)
         self.config = config
         self.deadline = None
 
@@ -666,19 +746,22 @@ class Applier:
         current = self.config.multiplex_text
         previous = read_text(self.previous)
         network = read_network(self.previous_network) or self.base.network
+        sources = read_sources(self.previous_sources)
         return {"request_id": self.request_id, "action": self.action, "state": self.state, "detail": self.detail,
-                "revision": digest(current), "takes_network": True,
+                "revision": digest(current), "takes_network": True, "takes_sources": True,
                 "can_revert": self.state != "applying" and previous is not None
-                and (previous != current or network != self.config.network)}
+                and (previous != current or network != self.config.network or sources != (self.config.chosen or None))}
 
-    def try_configuration(self, path: Path, network: dict = None):
-        """(configuration, "") when both programs accept the multiplex in `path` with these network settings, else
-        (None, why not)."""
+    def try_configuration(self, path: Path, network: dict = None, sources: list = None):
+        """(configuration, "") when both programs accept the multiplex in `path` with these network settings and audio
+        sources, else (None, why not)."""
         try:
-            config = Config(self.base.path, multiplex_override=path, network_override=network)
+            config = Config(self.base.path, multiplex_override=path, network_override=network, sources_override=sources)
             problem = check(config)
         except ConfigError as error:
             config, problem = None, str(error)
+        for item in sources or []:  # what is told is seen by every reader, the addresses are not
+            problem = problem.replace(item["input"], "the input")
         return (None, self.clean(problem)) if problem else (config, "")
 
     def startup(self) -> Config:
@@ -688,10 +771,12 @@ class Applier:
             if before is not None:
                 replace_file(self.active, before)
                 keep_network(self.active_network, read_network(self.before_network))
+                keep_sources(self.active_sources, read_sources(self.before_sources))
                 self.in_use = True
             self.state, self.detail = "rolled_back", "the service stopped during the trial"
         if self.in_use:
-            config, problem = self.try_configuration(self.active, read_network(self.active_network))
+            config, problem = self.try_configuration(self.active, read_network(self.active_network),
+                                                     read_sources(self.active_sources))
             if config is None:
                 self.in_use = False
                 self.state, self.detail = "rolled_back", self.clean("the applied configuration is refused: " + problem)
@@ -720,10 +805,13 @@ class Applier:
         self.request_id, self.action = request["request_id"], request["action"]
         current = self.config.multiplex_text
         current_network = read_network(self.active_network) if self.in_use else None
+        current_sources = read_sources(self.active_sources) if self.in_use else None
         if self.action == "revert":
             text = read_text(self.previous)
             network = read_network(self.previous_network)
-            if text is None or (text == current and (network or self.base.network) == self.config.network):
+            sources = read_sources(self.previous_sources)
+            if text is None or (text == current and (network or self.base.network) == self.config.network
+                                and sources == current_sources):
                 self.answer("rejected", "there is no earlier configuration")
                 return running
         else:
@@ -734,24 +822,34 @@ class Applier:
                 except chain_network.NetworkError as error:
                     self.answer("rejected", self.clean(f"network: {error}"))
                     return running
-            # Only network settings: the multiplex in use stays.
-            text = request.get("multiplex", current if request.get("network") is not None else None)
+            sources = current_sources
+            if request.get("sources") is not None:
+                try:
+                    sources = chain_audio.parse_chosen(request["sources"]) or None  # none: back to those of the file
+                except chain_audio.AudioError as error:
+                    self.answer("rejected", self.clean(f"sources: {error}"))
+                    return running
+            # Only network settings or sources: the multiplex in use stays.
+            only_settings = request.get("network") is not None or request.get("sources") is not None
+            text = request.get("multiplex", current if only_settings else None)
             if not isinstance(text, str) or not text or len(text.encode("utf-8", "replace")) > MULTIPLEX_MAX:
                 self.answer("rejected", "no multiplex configuration, or one that is too large")
                 return running
         candidate = self.folder / "candidate.conf"
         try:
             replace_file(candidate, text)
-            config, problem = self.try_configuration(candidate, network)
+            config, problem = self.try_configuration(candidate, network, sources)
             if config is None:
                 self.discard(candidate)
                 self.answer("rejected", problem)
                 return running
             replace_file(self.before, current)
             keep_network(self.before_network, current_network)
+            keep_sources(self.before_sources, current_sources)
             self.state, self.detail = "applying", ""
             self.save()  # before the file in use changes, so that a stop from here on goes back
             keep_network(self.active_network, network)
+            keep_sources(self.active_sources, sources)
             os.replace(candidate, self.active)
         except (OSError, UnicodeError) as error:
             self.answer("rejected", self.clean(f"cannot write the configuration: {error}"))
@@ -768,6 +866,7 @@ class Applier:
         if not failed and counting and running.children[0].status["frames"] >= TRIAL_FRAMES:
             self.in_use = True
             keep_network(self.previous_network, read_network(self.before_network))
+            keep_sources(self.previous_sources, read_sources(self.before_sources))
             os.replace(self.before, self.previous)
             self.answer("applied")
             return running
@@ -777,10 +876,12 @@ class Applier:
         before = read_text(self.before)
         config = self.base
         network = read_network(self.before_network)
+        sources = read_sources(self.before_sources)
         keep_network(self.active_network, network)
-        if before is not None and (before != self.base.multiplex_text or network is not None):
+        keep_sources(self.active_sources, sources)
+        if before is not None and (before != self.base.multiplex_text or network is not None or sources is not None):
             replace_file(self.active, before)
-            config, problem = self.try_configuration(self.active, network)
+            config, problem = self.try_configuration(self.active, network, sources)
             config = config or self.base
         self.in_use = config is not self.base
         self.answer("rolled_back", why)

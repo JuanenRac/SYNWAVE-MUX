@@ -243,6 +243,7 @@ def main() -> None:
         services += ["", f"[service {4000 + ident}]", f"label = Case {ident}", f"short_label = Case {ident}",
                      f"component = {ident} {'dab' if codec == 'mp2' else 'dab+'}"]
         lines += [f"source.{ident} = {codec}:{addresses.get(source, source)}", f"channel_mode.{ident} = {mode}"]
+    lines.append("tls_verify.3 = off")  # the server of this test signs its own certificate; checked at the end
     (folder / "multiplex.conf").write_text("\n".join(multiplex + services) + "\n", encoding="utf-8")
     (folder / "chain.conf").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -300,6 +301,14 @@ def main() -> None:
         plain.open = secure.open = True
         wait_for(folder, everything, "the streams did not come back", 90)
         print(f"reconnected: {plain.connections} HTTP and {secure.connections} HTTPS connections")
+        stop(process)
+
+        # As shipped the certificate is checked: the same server, which nobody vouches for, gives no audio.
+        (folder / "chain.conf").write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
+        process = start()
+        report = wait_for(folder, lambda found: states(found)[3] == "no_audio" and states(found)[4] == "ok",
+                          "a certificate that is not trusted was accepted")
+        print("a certificate that nobody vouches for is refused")
         stop(process)
     finally:
         if process.poll() is None:  # ended in order, so that it takes its programs with it

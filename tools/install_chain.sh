@@ -74,6 +74,8 @@ done
 
 [ -d "$SETTINGS" ] || install -d -m 755 "$SETTINGS"
 [ -f "$SETTINGS/chain-multiplex.conf" ] || install -m 644 "$SOURCE/docs/examples/multiplex.conf" "$SETTINGS/chain-multiplex.conf"
+# Where the audio files chosen from another program (apply_file) are put.
+[ -d /srv/synwave/audio ] || install -d -m 755 /srv/synwave /srv/synwave/audio
 if [ ! -f "$SETTINGS/chain.conf" ]; then
     cat > "$SETTINGS/chain.conf" <<EOF
 # SYNWAVE DAB chain (docs/RUNNING.md; every key in docs/examples/chain.conf). Nothing is transmitted.
@@ -81,6 +83,7 @@ multiplex_file = chain-multiplex.conf
 data_dir = /var/lib/synwave-chain
 statistics_file = /run/synwave-chain/statistics.json
 encoder_port_base = 9500
+audio_dir = /srv/synwave/audio
 
 # The sources. Real audio, for example:
 #   source.1 = aac:https://radio.example/stream

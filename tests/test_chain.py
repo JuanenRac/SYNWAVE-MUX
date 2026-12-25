@@ -429,5 +429,110 @@ class ApplyTest(Bench):
         self.assertFalse(again.report()["can_revert"])
 
 
+class ChosenSourcesTest(Bench):
+    """The sources of the apply file: what is taken, what is refused, and the certificate of https:// addresses."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(chain.chain_audio, "which", lambda program: f"/usr/bin/{program}")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        (self.folder / "audio").mkdir()
+        wav(self.folder / "audio" / "one.wav")
+        wav(self.folder / "outside.wav")
+
+    settle = ApplyTest.settle
+
+    def start(self, *lines):
+        config = self.config("source.1 = silence", "apply_file = request.json", "apply_trial_ms = 15000",
+                             "audio_dir = audio", *lines, stall_ms=20000)
+        self.applier = chain.Applier(config)
+        self.running = chain.Chain(self.applier.startup())
+        self.running.apply = self.applier
+        self.wait_for(lambda: all(child.status for child in self.running.children), "no status")
+
+    def send(self, request_id, sources):
+        created = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        (self.folder / "request.json").write_text(json.dumps(
+            {"service": "synwave-apply", "request_id": request_id, "action": "apply", "created": created, "sources": sources}))
+        self.running = self.applier.step(self.running)
+
+    def encoder_settings(self):
+        return (self.folder / "out" / "run" / "encoder_1.conf").read_text(encoding="utf-8")
+
+    def test_chosen_sources_are_applied_kept_and_reverted(self):
+        self.start()
+        self.send("one", [{"subchannel": 1, "codec": "aac", "input": "https://radio.example/live",
+                           "channel_mode": "mono", "sbr": True, "silence_after_s": 9}])
+        report = self.settle()
+        self.assertEqual((report["state"], report["takes_sources"], report["can_revert"]), ("applied", True, True))
+        text = self.encoder_settings()
+        for line in ("source = aac", "-tls_verify 1 ", "channel_mode = mono", "sbr = on", "silence_after_s = 9"):
+            self.assertIn(line, text)
+        self.assertEqual(self.running.statistics()["audio_settings"], [
+            {"subchannel": 1, "codec": "aac", "input": "https://radio.example/live", "channel_mode": "mono", "sbr": True,
+             "silence_after_s": 9, "tls_verify": True, "chosen": True}])
+        self.assertNotIn("radio.example", json.dumps(self.running.statistics()["sources"]))
+        again = chain.Applier(self.applier.base)
+        self.assertTrue(again.startup().audio_settings()[0]["chosen"])
+        self.send("two", [{"subchannel": 1, "codec": "aac", "input": "file:one.wav", "tls_verify": None}])
+        self.assertEqual(self.settle()["state"], "applied")
+        self.assertIn(f"dab_input = file:{self.folder / 'audio' / 'one.wav'}", self.encoder_settings())
+        self.assertNotIn("channel_mode", self.encoder_settings())
+        self.send("three", [])  # back to what the settings file says
+        self.assertEqual(self.settle()["state"], "applied")
+        self.assertEqual(self.running.statistics()["audio_settings"], [])
+        self.assertIn("source = silence", self.encoder_settings())
+
+    def test_the_certificate_can_be_left_unchecked_for_one_source(self):
+        self.start()
+        self.send("one", [{"subchannel": 1, "codec": "aac", "input": "https://radio.example/live", "tls_verify": False}])
+        self.assertEqual(self.settle()["state"], "applied")
+        self.assertNotIn("tls_verify", self.encoder_settings())
+        self.assertIn("-tls_verify 1", self.config("source.1 = aac:https://a.example/b").encoder_text(1, self.folder / "r"))
+        self.assertNotIn("-tls_verify", self.config("source.1 = aac:https://a.example/b", "tls_verify.1 = off")
+                         .encoder_text(1, self.folder / "r"))
+        with self.assertRaisesRegex(chain.ConfigError, "goes with source"):
+            self.config("source.1 = silence", "tls_verify.1 = off")
+
+    def test_what_is_refused(self):
+        self.start()
+        first = self.running
+        good = {"subchannel": 1, "codec": "aac", "input": "https://radio.example/live"}
+        cases = [{"input": value} for value in (
+            "command:ls", "ls", "-i", "file:../outside.wav", "file:/etc/passwd", "file:-x.wav", "file:sub/../../outside.wav",
+            f"file:{self.folder / 'outside.wav'}", "file:concat:one.wav", "sdp:../x.sdp", "file:missing.wav",
+            "https://user:secret@radio.example/live", "https://radio.example/a b", "https://radio.example/a\nsbr = on",
+            "https://radio.example/`id`", 'https://radio.example/"', "http:radio.example", "ftp://radio.example/a",
+            "alsa:-d", "alsa:file:out", "alsa:plughw:1,0;id", "rtp:239.1.1.1:0", "rtp:-v:5004", "rtp:239.1.1.1:5004\n")]
+        cases += [{"codec": "mp2"}, {"codec": "opus"}, {"channel_mode": "dual_mono"}, {"channel_mode": "x\ny"},
+                  {"sbr": "on"}, {"silence_after_s": -1}, {"silence_after_s": True}, {"subchannel": 9}, {"subchannel": "1"},
+                  {"subchannel": True}, {"tls_verify": "no"}, {"pad_file": "/etc/passwd"}]
+        for number, change in enumerate(cases):
+            with self.subTest(change=change):
+                self.send(f"r{number}", [{**good, **change}])
+                report = self.applier.report()
+                self.assertEqual(report["state"], "rejected")
+                self.assertNotIn("radio.example", report["detail"])
+                self.assertNotIn(str(self.folder), report["detail"])
+        self.send("twice", [good, good])
+        self.assertEqual(self.applier.state, "rejected")
+        self.assertIs(self.running, first)
+
+    @unittest.skipUnless(hasattr(os, "symlink") and os.name == "posix", "needs symbolic links")
+    def test_a_link_out_of_the_audio_folder_is_refused(self):
+        self.start()
+        os.symlink(self.folder / "outside.wav", self.folder / "audio" / "link.wav")
+        self.send("one", [{"subchannel": 1, "codec": "aac", "input": "file:link.wav"}])
+        self.assertEqual(self.applier.state, "rejected")
+
+    def test_files_need_the_audio_folder(self):
+        config = self.config("source.1 = silence", "apply_file = request.json")
+        applier = chain.Applier(config)
+        _, problem = applier.try_configuration(config.multiplex_file, None,
+                                               [{"subchannel": 1, "codec": "aac", "input": "file:one.wav"}])
+        self.assertIn("audio_dir", problem)
+
+
 if __name__ == "__main__":
     unittest.main()

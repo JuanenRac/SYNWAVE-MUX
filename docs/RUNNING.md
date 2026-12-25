@@ -146,15 +146,17 @@ The programs have to be in the `PATH`, be named with `encoder_program` and `mux_
 
 ### Real audio: the `aac:` and `mp2:` sources
 
-`aac:` makes DAB+ (a `dab+` component), `mp2:` classic DAB (a `dab` component); both are coded by the encoders of SYNWAVE-ENCODER. None is on unless written: the example and the installer start with silence. HE-AAC, which DAB+ always uses at 48 kbit/s and below, may need a patent licence.
+`aac:` makes DAB+ (a `dab+` component), `mp2:` classic DAB (a `dab` component); both are coded by the encoders of SYNWAVE-ENCODER. None is on unless written: the example and the installer start with silence. HE-AAC, which DAB+ always uses at 48 kbit/s and below, may need a patent licence; obtaining any licence that applies is the responsibility of whoever uses it. It is enabled as shipped.
 
 | Source | What it takes |
 |---|---|
 | `aac:file:PATH` | An audio file in a loop. PCM WAV at 48 kHz, mono or stereo, 16 or 24 bit, is read by the encoder; any other file is decoded by ffmpeg |
 | `aac:http://...` | An Icecast or Shoutcast stream: the encoder fetches it, ffmpeg decodes it and its titles become the dynamic label. A server that redirects to https needs the `https://` address |
-| `aac:https://...`, `aac:http://....m3u8` | ffmpeg fetches and decodes it (no titles). The certificate is not checked |
+| `aac:https://...`, `aac:http://....m3u8` | ffmpeg fetches and decodes it (no titles). The certificate of `https://` is checked against the authorities of the system |
 | `aac:alsa:DEVICE` | A sound card or USB input (`arecord -L` lists them; `plughw:` converts to 48 kHz stereo) |
 | `aac:sdp:FILE`, `aac:rtp:ADDRESS:PORT` | An AES67 stream, or RTP with 16-bit stereo PCM at 48 kHz |
+
+A server whose certificate is self-signed, expired or of another name gives no audio (`no_audio`). Add its authority to the system, or write `tls_verify.N = off` for that source alone, which accepts any server that answers. One limit of ffmpeg: in an HLS playlist the address that is written is checked, the further addresses that the playlist names (other playlists, segments) are not.
 
 The same inputs work with `mp2:`. An address with a user name or password is not taken. `pad_file.N` and `slides_dir.N` add the label and the slideshow; `sbr.N = on` uses HE-AAC above 48 kbit/s; `silence_after_s.N` sets when a quiet input is told.
 
@@ -197,6 +199,15 @@ An `apply` may also carry `network`, the network settings of the chain as one ob
 It takes the place of `mux.zmq_enabled`, `mux.watch_multiplex`, `mux.destination.*` and the `zmq:` sources of the settings
 file as a whole (what it leaves out is off), is checked and tried like a multiplex, and `revert` brings back both. The
 statistics file has `network` with what is in use and `apply.takes_network: true`.
+
+An `apply` may also carry `sources`, the audio sources chosen there, with or without `multiplex` and `network`:
+
+```json
+{"sources": [{"subchannel": 1, "codec": "aac", "input": "https://radio.example/stream", "channel_mode": "stereo",
+              "sbr": false, "silence_after_s": 30, "tls_verify": true}]}
+```
+
+`subchannel`, `codec` (`aac` or `mp2`) and `input` are needed. The list is complete: each sub-channel in it takes this source instead of what the settings file says for it, the others follow the file, and an empty list returns all of them to the file. Without `sources` the chosen ones stay. What is taken from there is stricter than the file: `file:NAME` and `sdp:NAME` are names inside `audio_dir` (the installer sets `/srv/synwave/audio`; without it files are refused, and so is a link that leads out of it), addresses without user name or password and without spaces or quotes, `alsa:` `default`, `hw:`, `plughw:`, `sysdefault` or `dsnoop` devices, `rtp:ADDRESS:PORT`; an unknown field refuses the whole list. A sub-channel with a ZeroMQ input in the network settings takes no source. The statistics file has `apply.takes_sources: true` and `audio_settings`, the `aac:` and `mp2:` sources in use with their input as written (`chosen: true` for those of the list): this is the one place of the file with addresses of inputs, and SYNWAVE-SERVER shows them only to who may configure.
 
 | Step | What happens |
 |---|---|

@@ -25,6 +25,13 @@ URL_MAX = 800  # the command line of the encoder settings takes 1024 characters
 REMOTE_PROTOCOLS = "http,https,httpproxy,tcp,tls,crypto,hls,data"
 FFMPEG = "exec ffmpeg -nostdin -hide_banner -loglevel error"
 PCM = "-vn -f s16le -ar 48000 -ac 2 pipe:1"
+# A source chosen from outside the settings file (the apply file): what its object may hold, and what each codec takes.
+CHOSEN_FIELDS = ("subchannel", "codec", "input", "channel_mode", "sbr", "silence_after_s", "tls_verify")
+CHOSEN_MAX = 64
+CHOSEN_MODES = {"aac": ("auto", "mono", "stereo", "joint_stereo", "parametric_stereo"),
+                "mp2": ("auto", "mono", "stereo", "joint_stereo", "dual_mono")}
+FILE_NAME_MAX = 200
+NOT_IN_ADDRESS = '"\\<>`{}|'  # written as %XX in an address
 NO_AUDIO_AFTER_S = 3.0  # without a whole read for this long, the source gives no audio
 START_GRACE_S = 10.0  # a stream may take this long to deliver its first audio
 
@@ -39,6 +46,77 @@ def which(program: str):
 
 def printable(value: str) -> bool:
     return all(" " <= letter <= "~" for letter in value)
+
+
+def plain_name(value: str) -> bool:
+    """A file named inside a folder: no way up, no folder of its own choosing, nothing that could read as an option."""
+    return (0 < len(value) <= FILE_NAME_MAX and printable(value) and value == value.strip() and value[0] not in "/-"
+            and "\\" not in value and ":" not in value and ".." not in value.split("/"))
+
+
+def chosen_input_problem(value) -> str:
+    """Why an input is not taken from the apply file; an empty string when it is. Stricter than the settings file, which
+    only the operator writes."""
+    if not isinstance(value, str) or not value or len(value) > URL_MAX or not printable(value):
+        return f"input is text of up to {URL_MAX} plain characters"
+    scheme, _, rest = value.partition(":")
+    if scheme in ("file", "sdp"):
+        return "" if plain_name(rest) else f"{scheme}: is followed by the name of a file inside the audio folder"
+    if scheme in ("http", "https"):
+        if not rest.startswith("//") or " " in value or any(letter in NOT_IN_ADDRESS for letter in value):
+            return "an address is an http:// or https:// URL; write spaces and other characters as %XX"
+        host = re.split(r"[/?#]", rest[2:], maxsplit=1)[0]
+        if "@" in host:
+            return "an address with a user name or password is not taken"
+        return "" if re.fullmatch(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]{1,5})?", host) else "the address names no host"
+    if scheme == "alsa":
+        good = re.fullmatch(r"(default|sysdefault|hw|plughw|dsnoop)(:[A-Za-z0-9_=,]{1,48})?", rest)
+        return "" if good else "alsa: is followed by default, hw:CARD,DEVICE, plughw:CARD,DEVICE or the like"
+    if scheme == "rtp":
+        found = re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,63}:([0-9]{1,5})", rest)
+        return "" if found and 0 < int(found.group(1)) <= 65535 else "rtp: is followed by ADDRESS:PORT"
+    return "an input is file:, http://, https://, alsa:, sdp: or rtp:"
+
+
+def parse_chosen(value) -> list:
+    """The "sources" of an apply request, checked and in one shape; AudioError when anything in it is not understood."""
+    if not isinstance(value, list) or len(value) > CHOSEN_MAX:
+        raise AudioError(f"a list of at most {CHOSEN_MAX} sources")
+    found: dict = {}
+    for item in value:
+        if not isinstance(item, dict) or not set(item) <= set(CHOSEN_FIELDS):
+            raise AudioError("a source holds " + ", ".join(CHOSEN_FIELDS))
+        ident, codec = item.get("subchannel"), item.get("codec")
+        if type(ident) is not int or not 0 <= ident <= 63 or ident in found:
+            raise AudioError("subchannel is a number from 0 to 63, used once")
+        where = f"sub-channel {ident}: "
+        if codec not in CODECS:
+            raise AudioError(where + "codec is aac or mp2")
+        problem = chosen_input_problem(item.get("input"))
+        if problem:
+            raise AudioError(where + problem)
+        entry = {"subchannel": ident, "codec": codec, "input": item["input"]}
+        mode = item.get("channel_mode")
+        if mode is not None:
+            if mode not in CHOSEN_MODES[codec]:
+                raise AudioError(where + f"channel_mode of {codec} is one of " + ", ".join(CHOSEN_MODES[codec]))
+            entry["channel_mode"] = mode
+        for name in ("sbr", "tls_verify"):
+            if item.get(name) is not None:
+                if type(item[name]) is not bool:
+                    raise AudioError(where + f"{name} is true or false")
+                entry[name] = item[name]
+        if "sbr" in entry and codec != "aac":
+            raise AudioError(where + "sbr goes with aac")
+        if "tls_verify" in entry and not item["input"].startswith(("http://", "https://")):
+            raise AudioError(where + "tls_verify goes with an http:// or https:// address")
+        silence = item.get("silence_after_s")
+        if silence is not None:
+            if type(silence) is not int or not 0 <= silence <= 3600:
+                raise AudioError(where + "silence_after_s is a number from 0 to 3600")
+            entry["silence_after_s"] = silence
+        found[ident] = entry
+    return [found[ident] for ident in sorted(found)]
 
 
 def native_wav(path: Path) -> bool:
@@ -59,9 +137,10 @@ class AudioSource:
     """One `aac:INPUT` or `mp2:INPUT` of a sub-channel. `kind` is the sort of input, for the statistics: the address or
     path itself is never written there."""
 
-    def __init__(self, codec: str, spec: str, folder: Path):
+    def __init__(self, codec: str, spec: str, folder: Path, tls_verify: bool = True):
         self.codec = codec
         self.path = None
+        self.tls_verify = tls_verify  # of an https:// address: the certificate of its server has to be good
         scheme, colon, rest = spec.partition(":")
         if not colon or not rest:
             raise AudioError(f"{codec}: is followed by file:PATH, an http:// or https:// address, alsa:DEVICE, "
@@ -134,6 +213,8 @@ class AudioSource:
                     f"dab_input_decoder = {FFMPEG} -probesize 65536 -analyzeduration 1000000 -i pipe:0 {PCM}"] + pcm
         options = (f"-protocol_whitelist {REMOTE_PROTOCOLS} -rw_timeout 15000000 -reconnect 1 -reconnect_streamed 1 "
                    "-reconnect_delay_max 30")
+        if self.kind == "https" and self.tls_verify:
+            options += " -tls_verify 1"
         lines = [f"dab_input = command:{FFMPEG} {options} -i {shlex.quote(self.value)} {PCM}"] + pcm
         if not playlist:  # a continuous stream runs on the clock of its server; a playlist comes in pieces
             lines += ["dab_input_drift = on", "dab_input_buffer_ms = 500"]
@@ -194,6 +275,6 @@ class Watch:
             return f"sub-channel {self.ident}: the {self.source.kind} input is silent"
         hint = {"file": "check the file", "alsa": "check the device (arecord -L)",
                 "http": "check the address; a server that moves to https needs the https:// address",
-                "https": "check the address"}.get(self.source.kind, "check that the stream is being sent")
+                "https": "check the address and the certificate of the server"}.get(self.source.kind, "check that the stream is being sent")
         return (f"sub-channel {self.ident}: no audio from the {self.source.kind} input, silence is coded in its place; "
                 f"{hint}. It is tried again by itself")
