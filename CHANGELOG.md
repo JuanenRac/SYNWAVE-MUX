@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.0.9] - Own loudness leveller and the full list of station languages
+
 ### Added
 
 - `synwave-muxd`: with `reconfiguration = on` (off by default) a change of the sub-channels or services is announced in FIG 0/0, with the configuration to come sent ahead as the next one, and made without stopping.
