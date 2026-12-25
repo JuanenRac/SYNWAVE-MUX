@@ -252,7 +252,9 @@ int service_control() {
     CHECK(s.command("input 1 off", 0) == "{\"ok\":true}\n");
     CHECK(s.status(0).find("\"muted\":true") != std::string::npos);
     CHECK(s.command("input 9 off", 0).find("\"ok\":false") != std::string::npos);
-    CHECK(s.command("announce 1 traffic 1", 0).find("\"ok\":false") != std::string::npos);  // no service announces
+    CHECK(s.command("announce 1 traffic 1", 0) == "{\"ok\":true}\n");
+    CHECK(s.command("announce 255 alarm 1", 0).find("\"ok\":false") != std::string::npos);  // alarm = on is not set
+    CHECK(s.command("announce 1 off", 0) == "{\"ok\":true}\n");
     CHECK(s.command("nonsense", 0).find("\"ok\":false") != std::string::npos);
     CHECK(s.command("label 4001 \"open", 0).find("\"ok\":false") != std::string::npos);
 
