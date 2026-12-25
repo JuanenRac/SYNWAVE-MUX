@@ -294,9 +294,10 @@ def public_address(url: str, policy: net.Policy = None) -> bool:
     return True
 
 
-def fetch_picture(url: str, policy: net.Policy = None) -> bytes:
+def fetch_picture(url: str, policy: net.Policy = None, verify: bool = True) -> bytes:
     try:
-        with net.open_url(url, policy or net.Policy(), {"User-Agent": audio.USER_AGENT}, timeout=10) as response:
+        with net.open_url(url, policy or net.Policy(), {"User-Agent": audio.USER_AGENT}, timeout=10,
+                          verify=verify) as response:
             data = response.read(LOGO_MAX + 1)
     except Exception:
         return b""
@@ -331,7 +332,7 @@ class ExternalInput:
     decoder = None
     sources: list = []
     switches = 0
-    blocked = dead_air = failed_round = False
+    blocked = certificate = dead_air = failed_round = hls = False
 
     def frame(self) -> bytes:
         return bytes(audio.CHUNK)
@@ -352,7 +353,7 @@ class Channel:
         if item["fallback_file"]:
             sources.append(("file", str(service.data / "media" / item["fallback_file"])))
         self.external = bool(item["external_encoder"])
-        self.selector = ExternalInput() if self.external else service.selector(sources, item["loudness"])
+        self.selector = ExternalInput() if self.external else service.selector(sources, item["loudness"], item["tls_verify"])
         self.meter = audio.Meter()
         command, padder = encoder_commands(config, item, self.run)
         self.encoder = None if command is None else Sink(command, cwd=str(self.run))
@@ -423,6 +424,8 @@ class Channel:
         on_air = self.selector.on_air
         if self.selector.blocked and on_air == "silence":
             found.append({"code": "BLOCKED", "severity": "critical"})
+        if self.selector.certificate and on_air == "silence":
+            found.append({"code": "CERTIFICATE", "severity": "critical"})
         if on_air == "silence" and (self.selector.failed_round or not self.selector.sources):
             found.append({"code": "SILENCE", "severity": "critical"})
         elif on_air in ("backup", "file"):
@@ -473,7 +476,8 @@ class Preview:
 
     def __init__(self, service: "Service", item: dict, sources: list):
         self.name, self.station, self.url = item["name"], item["id"], item["url"]
-        self.selector = service.selector(sources, item["loudness"])
+        self.selector = service.selector(sources, item["loudness"], item["tls_verify"])
+        self.tls_item = item
         self.meter = audio.Meter()
         self.listeners: list = []
         self.ends = time.monotonic() + PREVIEW_S
@@ -492,6 +496,8 @@ class Preview:
         heard = self.selector.on_air != "silence"
         return {"station": self.station, "name": self.name, "url": self.url, "on_air": self.selector.on_air,
                 "title": decoder.title if decoder is not None else "", "failed": self.selector.failed_round,
+                "tls": model.tls_state(self.tls_item, getattr(decoder, "hls", False)),
+                "certificate_refused": self.selector.certificate,
                 "levels": self.meter.levels() if heard else None,
                 "seconds_left": max(0, int(self.ends - time.monotonic()))}
 
@@ -527,13 +533,13 @@ class Service:
         self.policy = net.Policy.parse(config["private_networks"])
         self.proxy = net.Proxy(self.policy, lambda message: print(f"synwave-stations: refused: {message}", file=sys.stderr))
 
-    def selector(self, sources: list, loudness: bool) -> audio.Selector:
+    def selector(self, sources: list, loudness: bool, verify: bool = True) -> audio.Selector:
         config, opens = self.config, {}
 
         def decoder(kind: str, spec: str):
             opens[spec] = opens.get(spec, -1) + 1  # the next address of a playlist at each new try
             return audio.Decoder(spec, kind == "file", loudness, config["ffmpeg_program"], policy=self.policy,
-                                 proxy=self.proxy.url, entry=opens[spec]).start()
+                                 proxy=self.proxy.url, entry=opens[spec], verify=verify).start()
 
         return audio.Selector(sources, decoder, **{key: float(config[key]) for key in
                                                    ("stall_s", "dead_air_s", "retry_s", "retry_max_s", "probe_s", "probe_max_s")})
@@ -721,7 +727,8 @@ class Service:
                 raise KeyError(data["station"])
             item = found
         elif data.get("url"):
-            item = {**model.station({"name": "preview", "url": data["url"]}, 1), "id": None}
+            asked = {key: data[key] for key in ("url", "tls_verify") if key in data}
+            item = {**model.station({"name": "preview", **asked}, 1), "id": None}
         if item is not None and item["external_encoder"]:
             raise model.StationError("station", "the audio of an external encoder does not pass through this service", "external_audio")
         with self.lock:
@@ -781,7 +788,8 @@ class Service:
         self.slides(ident)
 
     def stream_logo(self, ident: int, url: str) -> bool:
-        data = fetch_picture(url, self.policy)
+        item = self.store.find(ident)
+        data = fetch_picture(url, self.policy, item is None or item["tls_verify"])
         if data:
             self.keep_logo(ident, "stream", data)
         return bool(data)
@@ -925,10 +933,12 @@ class Service:
                 channel = self.channels.get(item["id"])
                 entry = {**item, "capacity_units": model.units(item), "logo": self.logo(item["id"])[0], "on_air": "off", "title": "", "label_on_air": "",
                          "levels": None, "mux_input": None, "switches": 0, "stream_name": "", "stream_genre": "",
+                         "tls": model.tls_state(item),
                          "alarms": []}
                 if channel is not None:
                     decoder = channel.selector.decoder
                     headers = decoder.headers if decoder is not None else {}
+                    entry["tls"] = model.tls_state(item, getattr(decoder, "hls", False))
                     entry.update(on_air=channel.selector.on_air, title=channel.title, label_on_air=channel.label or "",
                                  levels=channel.levels(), mux_input=inputs.get(item["id"]),
                                  switches=channel.selector.switches, stream_name=headers.get("icy-name", ""),

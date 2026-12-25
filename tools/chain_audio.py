@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import sys
 import shutil
 import wave
 from pathlib import Path
@@ -215,6 +216,9 @@ class AudioSource:
                    "-reconnect_delay_max 30")
         if self.kind == "https" and self.tls_verify:
             options += " -tls_verify 1"
+            if playlist:  # ffmpeg does not check the further addresses that a playlist names
+                print("synwave-chain: HLS over https: only the certificate of the written address is checked",
+                      file=sys.stderr)
         lines = [f"dab_input = command:{FFMPEG} {options} -i {shlex.quote(self.value)} {PCM}"] + pcm
         if not playlist:  # a continuous stream runs on the clock of its server; a playlist comes in pieces
             lines += ["dab_input_drift = on", "dab_input_buffer_ms = 500"]

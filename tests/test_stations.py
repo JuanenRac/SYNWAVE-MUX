@@ -12,6 +12,10 @@ import array
 import http.client
 import io
 import json
+import subprocess
+import ssl
+import shutil
+import os
 import socketserver
 import sys
 import tempfile
@@ -434,6 +438,76 @@ class Network(unittest.TestCase):
         decoder = audio.Decoder("http://127.0.0.1:1/a", False, False, ffmpeg="no-such-program")
         decoder._run()
         self.assertEqual((decoder.blocked, decoder.ended, decoder.process), (True, True, None))
+
+
+def self_signed(folder: Path):
+    """A certificate of this test alone for 127.0.0.1, made with openssl; None when there is no openssl."""
+    openssl = shutil.which("openssl")
+    if not openssl:
+        return None
+    (folder / "openssl.cnf").write_text("[req]\ndistinguished_name=d\n[d]\n", encoding="ascii")
+    environment = {key: value for key, value in os.environ.items() if key != "OPENSSL_CONF"}
+    subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-config", "openssl.cnf",
+                    "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", "key.pem", "-out",
+                    "cert.pem"], cwd=folder, env=environment, check=True, capture_output=True)
+    return folder / "cert.pem", folder / "key.pem"
+
+
+class Certificates(unittest.TestCase):
+    OPEN = net.Policy(["127.0.0.1"])
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        made = self_signed(Path(temporary.name))
+        if made is None:
+            self.skipTest("no openssl")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(*made)
+        server = Server({"/a": ok(b"abc"), "/live.m3u8": ok(b"#EXTM3U\n#EXT-X-VERSION:3\n", "application/vnd.apple.mpegurl")})
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        server.handle_error = lambda *args: None
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.base = server.base.replace("http://", "https://")
+
+    def test_a_bad_certificate_is_refused_unless_the_station_says_otherwise(self):
+        with self.assertRaises(ssl.SSLCertVerificationError):
+            net.open_url(self.base + "/a", self.OPEN, {})
+        with net.open_url(self.base + "/a", self.OPEN, {}, verify=False) as response:
+            self.assertEqual(response.read(), b"abc")
+
+    def test_ffmpeg_never_gets_an_address_whose_certificate_failed(self):
+        for path in ("/a", "/live.m3u8"):
+            decoder = audio.Decoder(self.base + path, False, False, ffmpeg="no-such-program", policy=self.OPEN,
+                                    proxy="http://127.0.0.1:1")
+            decoder._run()
+            self.assertTrue(decoder.certificate, path)
+            self.assertIsNone(decoder.process)
+
+    def test_an_hls_list_is_admitted_and_marked_and_ffmpeg_is_told_what_to_check(self):
+        decoder = audio.Decoder(self.base + "/live.m3u8", False, False, policy=self.OPEN, verify=False)
+        self.assertEqual(decoder._open(), (self.base + "/live.m3u8", None))
+        self.assertTrue(decoder.hls)
+        command = decoder._command(self.base + "/live.m3u8", False)
+        self.assertEqual(command[command.index("-tls_verify") + 1], "0")
+        decoder.verify = True
+        command = decoder._command(self.base + "/live.m3u8", False)
+        self.assertEqual(command[command.index("-tls_verify") + 1], "1")
+        self.assertNotIn("-tls_verify", decoder._command("http://example.org/a.m3u8", False))
+
+    def test_each_station_has_its_switch_and_says_what_is_checked(self):
+        entry = model.station({"name": "One", "url": "https://example.org/a"}, 1)
+        self.assertIs(entry["tls_verify"], True)
+        self.assertEqual(model.tls_state(entry), "verified")
+        self.assertEqual(model.tls_state(entry, hls=True), "address_only")
+        self.assertEqual(model.tls_state({**entry, "url": "https://example.org/a.m3u8"}), "address_only")
+        self.assertEqual(model.tls_state({**entry, "tls_verify": False}), "off")
+        self.assertEqual(model.tls_state({**entry, "url": "http://example.org/a"}), "none")
+        with self.assertRaises(model.StationError) as raised:
+            model.station({"name": "One", "url": "https://example.org/a", "tls_verify": "no"}, 1)
+        self.assertEqual(raised.exception.field, "tls_verify")
 
 
 class Text(unittest.TestCase):

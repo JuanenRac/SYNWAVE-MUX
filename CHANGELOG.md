@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- Streaming stations: the certificate of `https` addresses has to be good, with a switch for each station (`tls_verify`, on as shipped), the alarm `CERTIFICATE` and `tls` in the status. Before, an address whose certificate failed was still read by ffmpeg without the check. HLS over https is admitted with a warning: only the written address is checked (also said by the chain service in its log).
+
 ## [0.0.6] - Four DAB multiplexes at once, real audio sources and network inputs and outputs
 
 - README (eight languages) and architecture page: what the repository does today and the current number of automated tests.

@@ -16,6 +16,7 @@ import os
 import random
 import re
 import socket
+import ssl
 import subprocess
 import threading
 import time
@@ -192,10 +193,13 @@ class Decoder:
     seconds wait to be taken, so a file or a segmented stream is read at the pace of the output."""
 
     def __init__(self, spec: str, is_file: bool, loudness: bool, ffmpeg: str = "ffmpeg", limit_s: float = 30.0,
-                 policy=None, proxy: str = "", entry: int = 0):
+                 policy=None, proxy: str = "", entry: int = 0, verify: bool = True):
         self.spec, self.is_file, self.loudness, self.ffmpeg = spec, is_file, loudness, ffmpeg
         self.policy, self.proxy, self.entry = policy or net.Policy(), proxy, entry
         self.blocked = False  # refused by the policy
+        self.verify = verify  # the certificate of an https address has to be good
+        self.certificate = False  # refused because of its certificate
+        self.hls = False  # an HLS playlist: ffmpeg reads it, and the addresses it names are not checked for certificates
         self.drift = None  # only for a live stream that is read as it comes
         self.limit = int(limit_s * SECOND)
         self.buffer = bytearray()
@@ -222,6 +226,9 @@ class Decoder:
             command += ["-protocol_whitelist", REMOTE_PROTOCOLS, "-rw_timeout", "15000000"]
         else:
             command += ["-protocol_whitelist", "pipe,crypto,data"]
+        if not fed and not self.is_file and source.lower().startswith("https://"):
+            # ffmpeg does not check by itself. In HLS the check covers this address only, not the ones it names.
+            command += ["-tls_verify", "1" if self.verify else "0"]
         command += ["-i", source, "-vn", "-sn", "-dn"]
         if self.loudness:  # EBU R 128 towards -23 LUFS, the level of DAB
             command += ["-af", "loudnorm=I=-23:TP=-2:LRA=11"]
@@ -233,10 +240,12 @@ class Decoder:
         address = self.spec
         for _ in range(3):
             if net.split(address).path.lower().endswith(".m3u8"):
-                return address, None
+                self.hls = True
+                return self._checked_playlist(address), None
             try:
-                response = net.open_url(address, self.policy, {"Icy-MetaData": "1", "User-Agent": USER_AGENT})
-            except (net.Blocked, net.HttpStatus, ConnectionError, TimeoutError, socket.gaierror):
+                response = net.open_url(address, self.policy, {"Icy-MetaData": "1", "User-Agent": USER_AGENT},
+                                        verify=self.verify)
+            except (ssl.SSLCertVerificationError, net.Blocked, net.HttpStatus, ConnectionError, TimeoutError, socket.gaierror):
                 raise
             except (OSError, http.client.HTTPException, ValueError):
                 return address, None  # an odd server or certificate: ffmpeg decides, through the proxy
@@ -247,6 +256,7 @@ class Decoder:
                 text = response.read(65536).decode("utf-8", "replace")
                 response.close()
                 if "#EXT-X-" in text:
+                    self.hls = True
                     return address, None
                 entries = playlist_entries(text, address)
                 if not entries:
@@ -255,6 +265,18 @@ class Decoder:
                 continue
             return address, response
         raise OSError("playlists inside playlists")
+
+    def _checked_playlist(self, address: str) -> str:
+        """The address of an HLS playlist for ffmpeg, after its certificate and those of its redirections were checked."""
+        if not self.verify:
+            return address
+        try:
+            with net.open_url(address, self.policy, {"User-Agent": USER_AGENT}, verify=True) as response:
+                return response.url
+        except (ssl.SSLCertVerificationError, net.Blocked):
+            raise
+        except (OSError, http.client.HTTPException, ValueError):
+            return address  # an odd server: ffmpeg decides, and checks the certificate itself
 
     def _feed(self, response, interval: int) -> None:
         sink = self.process.stdin
@@ -309,6 +331,9 @@ class Decoder:
                 source, response = (self.spec, None) if self.is_file else self._open()
             except net.Blocked:
                 self.blocked = True
+                return
+            except ssl.SSLCertVerificationError:
+                self.certificate = True
                 return
             self.response = response
             if self.stopped:
@@ -407,6 +432,7 @@ class Selector:
         self.rounds = self.probes = 0  # failures in a row, of every source and of the first one
         self.good_s = 0.0
         self.blocked = False  # the last source that failed was refused by the policy
+        self.certificate = False  # the last source that failed had a bad certificate
         self.index = 0
         self.decoder = self.probe = None
         self.playing = False
@@ -441,6 +467,7 @@ class Selector:
 
     def _fail(self, now: float) -> None:
         self.blocked = getattr(self.decoder, "blocked", False)
+        self.certificate = getattr(self.decoder, "certificate", False)
         self.decoder.stop()
         self.decoder = None
         self.switches += 1
@@ -477,7 +504,7 @@ class Selector:
             if (decoder.ended and decoder.buffered() < CHUNK) or (silent_for > limit and decoder.buffered() < CHUNK):
                 self._fail(now)
             return SILENCE
-        self.got_audio, self.failed_round, self.blocked = True, False, False
+        self.got_audio, self.failed_round, self.blocked, self.certificate = True, False, False, False
         self.good_s += FRAME_S
         if self.good_s >= self.STEADY_S:
             self.rounds = 0
