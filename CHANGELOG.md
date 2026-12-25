@@ -6,8 +6,14 @@ All notable changes to this project are documented here.
 
 - CI: a push starts the workflow only on `main`, so a pull request is checked once.
 
+### Changed
+
+- Chain service: the TLS certificate of `https://` sources is now checked; `tls_verify.N = off` accepts any certificate for one source. The further addresses named inside an HLS playlist are not checked by ffmpeg.
+- Documentation: DAB+ HE-AAC (enabled) may require a patent licence, which is the responsibility of the user.
+
 ### Added
 
+- Chain service: a request of `apply_file` may carry `sources`, the `aac:` and `mp2:` sources chosen from another program, checked strictly, tried and reverted like a multiplex; files only from `audio_dir`. The statistics have `apply.takes_sources` and `audio_settings`.
 - Chain service: sources `aac:INPUT` (DAB+) and `mp2:INPUT` (DAB) code real audio with the encoders of SYNWAVE-ENCODER from an audio file, an HTTP or HTTPS stream, a sound card, AES67 or RTP, with every channel mode that each codec has, `sbr.N` and `silence_after_s.N`. None is on unless written.
 - Chain service: the statistics say for each of these sources its codec, input, audio state (`ok`, `silent`, `no_audio`), restarts and VU meter levels; `degraded` while a source gives no audio (statistics schema 1.3, additions only).
 - `tools/install_chain.sh`: one step installation of the chain on Debian trixie, x86-64 and arm64, with the encoder where the service finds it; the service is left off.
