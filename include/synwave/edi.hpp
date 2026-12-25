@@ -5,6 +5,7 @@
 // =============================================================================
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -122,12 +123,21 @@ inline const char* to_string(Error error) {
 
 // CRC-16 of the AF layer: polynomial 0x1021, initial value 0xFFFF, result inverted. Check value of "123456789": 0xD64E.
 inline std::uint16_t crc16(const std::uint8_t* data, std::size_t size) {
+    // A table of the 256 values of the top byte: every frame goes through here several times.
+    static constexpr auto kTable = [] {
+        std::array<std::uint16_t, 256> table{};
+        for (unsigned i = 0; i < 256; ++i) {
+            std::uint16_t value = static_cast<std::uint16_t>(i << 8);
+            for (int bit = 0; bit < 8; ++bit) {
+                value = static_cast<std::uint16_t>((value & 0x8000) != 0 ? (value << 1) ^ 0x1021 : value << 1);
+            }
+            table[i] = value;
+        }
+        return table;
+    }();
     std::uint16_t crc = 0xFFFF;
     for (std::size_t i = 0; i < size; ++i) {
-        crc = static_cast<std::uint16_t>(crc ^ (static_cast<std::uint16_t>(data[i]) << 8));
-        for (int bit = 0; bit < 8; ++bit) {
-            crc = (crc & 0x8000) != 0 ? static_cast<std::uint16_t>((crc << 1) ^ 0x1021) : static_cast<std::uint16_t>(crc << 1);
-        }
+        crc = static_cast<std::uint16_t>((crc << 8) ^ kTable[static_cast<std::uint8_t>((crc >> 8) ^ data[i])]);
     }
     return static_cast<std::uint16_t>(~crc);
 }

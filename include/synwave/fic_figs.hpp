@@ -173,12 +173,17 @@ inline void extended_label_figs(std::vector<Bytes>& out, unsigned extension, con
 
 }  // namespace detail
 
-inline Bytes fig_0_0(const Ensemble& e, unsigned cif_count) {
+// With `change` not 0 a reconfiguration is announced: 1 the sub-channel organisation, 2 the service organisation, 3 both;
+// `occurrence` is the low part of the CIF count from which the new configuration applies (EN 300 401 clause 6.5).
+inline Bytes fig_0_0(const Ensemble& e, unsigned cif_count, unsigned change = 0, unsigned occurrence = 0) {
     const unsigned count = cif_count % kCifCountModulus;
     Bytes data = {0x00};
     detail::put16(data, e.eid);
-    data.push_back(static_cast<std::uint8_t>((e.alarm ? 0x20U : 0U) | (count / 250U)));  // change flags 00
+    data.push_back(static_cast<std::uint8_t>(((change & 3U) << 6) | (e.alarm ? 0x20U : 0U) | (count / 250U)));
     data.push_back(static_cast<std::uint8_t>(count % 250U));
+    if (change != 0) {
+        data.push_back(static_cast<std::uint8_t>(occurrence % 250U));
+    }
     return detail::fig(0, data);
 }
 

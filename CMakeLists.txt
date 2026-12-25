@@ -64,11 +64,13 @@ synwave_test(test_time)
 synwave_test(test_sfn)
 synwave_test(test_service)
 target_compile_definitions(test_service PRIVATE SYNWAVE_MUX_EXAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/docs/examples")
+synwave_test(test_mux_features)
 add_test(NAME muxd_example
          COMMAND synwave-muxd --config "${CMAKE_CURRENT_SOURCE_DIR}/docs/examples/muxd.conf" --check)
 if(WIN32)
   target_link_libraries(synwave-muxd PRIVATE ws2_32)
   target_link_libraries(test_service PRIVATE ws2_32)
+  target_link_libraries(test_mux_features PRIVATE ws2_32)
 endif()
 
 # The EDI forwarder (tools/synwave_ediforward.cpp) and its tests.

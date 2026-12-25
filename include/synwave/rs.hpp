@@ -91,22 +91,38 @@ inline bool syndromes(const std::array<std::uint8_t, kWord>& word, std::array<st
 
 }  // namespace detail
 
+namespace detail {
+
+// For each feedback byte, its product with the 48 coefficients of the generator.
+inline const std::array<std::array<std::uint8_t, kParity>, 256>& products() {
+    static const std::array<std::array<std::uint8_t, kParity>, 256> table = [] {
+        std::array<std::array<std::uint8_t, kParity>, 256> out{};
+        for (unsigned feedback = 0; feedback < 256; ++feedback) {
+            for (std::size_t j = 0; j < kParity; ++j) {
+                out[feedback][j] = field().mul(static_cast<std::uint8_t>(feedback), generator()[j + 1]);
+            }
+        }
+        return out;
+    }();
+    return table;
+}
+
+}  // namespace detail
+
 // Writes the 48 parity bytes of a chunk of `k` data bytes (1 to 207). False on a bad size.
 inline bool encode(const std::uint8_t* data, std::size_t k, std::uint8_t* parity) {
     if (k < 1 || k > kData) {
         return false;
     }
-    const detail::Field& f = detail::field();
-    const auto& g = detail::generator();
-    std::array<std::uint8_t, kParity> rest{};
+    const auto& table = detail::products();
+    std::array<std::uint8_t, kParity + 1> rest{};  // one byte more, always zero, that is shifted in
     for (std::size_t i = 0; i < kData; ++i) {
-        const std::uint8_t feedback = static_cast<std::uint8_t>((i < k ? data[i] : 0) ^ rest[0]);
-        for (std::size_t j = 0; j + 1 < kParity; ++j) {
-            rest[j] = static_cast<std::uint8_t>(rest[j + 1] ^ f.mul(feedback, g[j + 1]));
+        const auto& row = table[static_cast<std::uint8_t>((i < k ? data[i] : 0) ^ rest[0])];
+        for (std::size_t j = 0; j < kParity; ++j) {
+            rest[j] = static_cast<std::uint8_t>(rest[j + 1] ^ row[j]);
         }
-        rest[kParity - 1] = f.mul(feedback, g[kParity]);
     }
-    std::copy(rest.begin(), rest.end(), parity);
+    std::copy(rest.begin(), rest.begin() + kParity, parity);
     return true;
 }
 

@@ -6,7 +6,7 @@
 # =============================================================================
 """An encoder of others against synwave-muxd, on one Linux computer: ODR-AudioEnc over ZeroMQ (DAB+ and DAB) and over
 EDI, and the EDI of the multiplexer to a second multiplexer (UDP with PFT and FEC) and to a TCP server. The ETI of both
-is read back with SYNWAVE-TOOLS. A tone made here is the audio. No radio. Run it by hand:
+is read back with SYNWAVE-TOOLS. A tone made here is the audio. No radio. The workflow `Interop` runs it; by hand:
 
     python3 tests/e2e_encoders.py --muxd M --tools SYNWAVE-TOOLS/src
 """

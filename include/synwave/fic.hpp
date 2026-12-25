@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <numeric>
 #include <set>
 #include <string>
@@ -33,7 +34,9 @@ namespace synwave::mux::fic {
 constexpr std::size_t kFibBytes = 32;
 constexpr std::size_t kFibsPerCif = 3;       // mode I
 constexpr std::size_t kCifsPerPeriod = 4;    // one mode I transmission frame, 96 ms
-constexpr std::size_t kFibsPerPeriod = kFibsPerCif * kCifsPerPeriod;
+constexpr std::size_t fibs_per_cif(unsigned mode) { return mode == 3 ? 4U : kFibsPerCif; }
+constexpr unsigned kLongestLead = 248;    // CIFs a reconfiguration is announced ahead: the low part of the count says when
+constexpr unsigned kShortestLead = 24;
 constexpr unsigned kLabelPeriods = 10;       // labels and service information go out at least once in this many periods
 constexpr std::size_t kConfigurationPeriodsMax = 2;  // the configuration of a large multiplex goes out in two halves
 constexpr unsigned kDatabasePeriods = 104;   // service following databases at least once in this many (10 s)
@@ -42,7 +45,7 @@ constexpr unsigned kAsctyDab = 0;            // DAB audio (ETSI TS 101 756, tabl
 constexpr unsigned kAsctyDabPlus = 63;       // DAB+ audio
 
 using Fib = std::array<std::uint8_t, kFibBytes>;
-using CifFic = std::array<std::uint8_t, kFibsPerCif * kFibBytes>;
+using CifFic = std::vector<std::uint8_t>;  // the FIBs of one CIF: 96 bytes, 128 in mode III
 
 // A label of FIG 1 uses characters of the Complete EBU Latin based repertoire.
 inline bool label_character(char32_t c) { return charset::ebu_code(c) >= 0; }
@@ -178,6 +181,9 @@ inline std::string check_following(const Ensemble& e) {
 // An empty string when the FIC can describe the ensemble, otherwise the first problem found. Packet mode components without
 // a service component identifier are accepted; assign_scids() gives them one.
 inline std::string validate(const Ensemble& e) {
+    if (e.mode < 1 || e.mode > 4) {
+        return "the transmission mode is 1 to 4";
+    }
     if (e.eid == 0) {
         return "ensemble id must not be 0";
     }
@@ -405,12 +411,12 @@ inline bool read_fib(const std::uint8_t* fib, std::vector<Fig>& out) {
 // that each label and piece of service information goes out at least once every kLabelPeriods periods and each database at
 // least once every kDatabasePeriods. An ensemble that cannot meet that is refused by configure().
 // Whether two ensembles have the same multiplex organisation: the same ensemble, sub-channels, services and components.
-// Labels and service information may differ. A change of the organisation is a reconfiguration, which this multiplexer
-// does not announce (EN 300 401 clause 6.5): it needs a restart.
+// Labels and service information may differ. A change of the organisation is a reconfiguration: Carousel::reconfigure
+// announces it ahead (EN 300 401 clause 6.5) and makes it at the announced CIF.
 inline bool same_organisation(Ensemble a, Ensemble b) {
     assign_scids(a);
     assign_scids(b);
-    if (a.eid != b.eid || a.sub_channels.size() != b.sub_channels.size() || a.services.size() != b.services.size()) {
+    if (a.eid != b.eid || a.mode != b.mode || a.sub_channels.size() != b.sub_channels.size() || a.services.size() != b.services.size()) {
         return false;
     }
     for (std::size_t i = 0; i < a.sub_channels.size(); ++i) {
@@ -473,6 +479,8 @@ public:
         periods_ = 0;
         active_.clear();
         ending_.clear();
+        pending_.reset();
+        next_mci_.clear();
         configured_ = true;
         return std::string();
     }
@@ -480,8 +488,11 @@ public:
     // New labels and service information while running; the CIF count and the announcements go on. An empty string on
     // success; otherwise the problem, and the carousel stays as it was.
     std::string update(const Ensemble& wanted) {
+        if (pending_) {
+            return "a reconfiguration is under way";
+        }
         if (!configured_ || !same_organisation(ensemble_, wanted)) {
-            return "the organisation of the multiplex changes: it needs a restart";
+            return "the organisation of the multiplex changes: it needs a restart, or a reconfiguration";
         }
         Carousel next;
         const std::string problem = next.configure(wanted);
@@ -497,17 +508,104 @@ public:
         return std::string();
     }
 
+    // A change of the organisation while running. It is announced in FIG 0/0 and the whole configuration to come is sent,
+    // marked as the next one, during `lead` CIFs (24 to 248, taken to the start of a period of four); the CIF count goes on
+    // and the new configuration applies from then. An empty string on success; otherwise nothing changes. The 15 CIFs by
+    // which clause 6.5 delays or advances the data of a sub-channel that changes its size belong to the transmitter.
+    std::string reconfigure(const Ensemble& wanted, unsigned lead = kLongestLead) {
+        if (!configured_) {
+            return "the multiplexer is not configured";
+        }
+        if (pending_) {
+            return "a reconfiguration is under way";
+        }
+        if (same_organisation(ensemble_, wanted)) {
+            return "the organisation does not change: it is an update";
+        }
+        if (wanted.eid != ensemble_.eid || wanted.mode != ensemble_.mode) {
+            return "the identifier and the transmission mode of the ensemble only change with a restart";
+        }
+        auto next = std::make_shared<Carousel>();
+        Ensemble to = wanted;
+        if (ensemble_.reconfiguration_count >= 0 && to.reconfiguration_count == ensemble_.reconfiguration_count) {
+            to.reconfiguration_count = (to.reconfiguration_count + 1) % 1024;  // FIG 0/7 counts the changes
+        }
+        const std::string problem = next->configure(to);
+        if (!problem.empty()) {
+            return problem;
+        }
+        unsigned change = 0;
+        const Ensemble& a = ensemble_;
+        const Ensemble& b = next->ensemble_;
+        if (!std::equal(a.sub_channels.begin(), a.sub_channels.end(), b.sub_channels.begin(), b.sub_channels.end(),
+                        [](const SubChannel& x, const SubChannel& y) {
+                            return x.id == y.id && x.bitrate_kbps == y.bitrate_kbps && x.level == y.level &&
+                                   x.protection == y.protection && x.fec_scheme == y.fec_scheme;
+                        })) {
+            change |= 1U;
+        }
+        Ensemble services = a;
+        services.sub_channels = b.sub_channels;
+        if (!same_organisation(services, b)) {
+            change |= 2U;
+        }
+        for (const std::vector<Bytes>& group : mci_) {  // FIG 0/0 grows by one byte while the change is announced
+            std::vector<Bytes> fibs;
+            if (!place(ensemble_, fig_0_0(ensemble_, 0, change, 0), group, fibs)) {
+                return "the FIC has no room to announce the change";
+            }
+        }
+        lead = std::min(std::max(lead, kShortestLead), kLongestLead);
+        const unsigned at = cif_count_ + lead;
+        switch_at_ = (at - at % static_cast<unsigned>(kCifsPerPeriod)) % kCifCountModulus;
+        change_ = change;
+        next_mci_ = configuration(next->ensemble_);
+        for (Bytes& figure : next_mci_) {
+            figure[1] = static_cast<std::uint8_t>(figure[1] | 0x80U);  // C/N: the next configuration
+        }
+        next_at_ = 0;
+        pending_ = std::move(next);
+        return std::string();
+    }
+
+    bool reconfiguring() const { return pending_ != nullptr; }
+    unsigned switch_at() const { return switch_at_; }  // the CIF count the announced configuration applies from
+    std::size_t generation() const { return generation_; }  // counts the reconfigurations made
+
+    // Makes the announced change when its CIF is the next one. next() calls it; a caller that has to change the data of
+    // the sub-channels with it calls it first.
+    void begin() {
+        if (!pending_ || cif_count_ != switch_at_) {
+            return;
+        }
+        ensemble_ = std::move(pending_->ensemble_);
+        mci_ = std::move(pending_->mci_);
+        items_ = std::move(pending_->items_);
+        for (Item& item : items_) {
+            item.last = static_cast<long>(periods_) - 1;
+        }
+        pending_.reset();
+        next_mci_.clear();
+        const auto gone = [this](const Announcement& a) { return !check_switching(ensemble_, {a.s}).empty(); };
+        active_.erase(std::remove_if(active_.begin(), active_.end(), gone), active_.end());
+        ending_.clear();
+        ++generation_;
+    }
+
     // The FIC of the next CIF (24 ms). False before a successful configure().
     bool next(CifFic& out) {
         if (!configured_) {
             return false;
         }
+        begin();
         const std::size_t phase = cif_count_ % kCifsPerPeriod;
-        if (phase == 0) {
+        if (phase == 0 || period_.empty()) {
             build_period();
         }
-        for (std::size_t i = 0; i < kFibsPerCif; ++i) {
-            const Fib fib = make_fib(period_[phase * kFibsPerCif + i]);
+        const std::size_t count = fibs_per_cif(ensemble_.mode);
+        out.resize(count * kFibBytes);
+        for (std::size_t i = 0; i < count; ++i) {
+            const Fib fib = make_fib(period_[phase * count + i]);
             std::copy(fib.begin(), fib.end(), out.begin() + static_cast<std::ptrdiff_t>(i * kFibBytes));
         }
         cif_count_ = (cif_count_ + 1) % kCifCountModulus;
@@ -626,14 +724,14 @@ private:
 
     // A trial of the schedule, with FIG 0/10 once in kLabelPeriods. An empty string when everything goes out in time.
     static std::string trial(const Ensemble& e, const std::vector<std::vector<Bytes>>& groups, std::vector<Item> items) {
-        std::vector<std::array<Bytes, kFibsPerPeriod>> placed(groups.size());
+        std::vector<std::vector<Bytes>> placed(groups.size());
         for (std::size_t i = 0; i < groups.size(); ++i) {
-            if (!place(e, 0, groups[i], placed[i])) {
+            if (!place(e, fig_0_0(e, 0), groups[i], placed[i])) {
                 return "the multiplex configuration does not fit in 96 ms of FIC";
             }
         }
         for (long period = 0; period < 3L * kDatabasePeriods; ++period) {
-            std::array<Bytes, kFibsPerPeriod> used = placed[static_cast<std::size_t>(period) % groups.size()];
+            std::vector<Bytes> used = placed[static_cast<std::size_t>(period) % groups.size()];
             if (e.date_time && period % kLabelPeriods == 0 && !fill(used, {fig_0_10(DateTime())})) {
                 return "the multiplex configuration does not fit in 96 ms of FIC";
             }
@@ -725,10 +823,9 @@ private:
         return out;
     }
 
-    static bool place(const Ensemble& e, unsigned cif_count, const std::vector<Bytes>& mci,
-                      std::array<Bytes, kFibsPerPeriod>& fibs) {
-        fibs = {};
-        fibs[0] = fig_0_0(e, cif_count);
+    static bool place(const Ensemble& e, const Bytes& first, const std::vector<Bytes>& mci, std::vector<Bytes>& fibs) {
+        fibs.assign(fibs_per_cif(e.mode) * kCifsPerPeriod, Bytes());
+        fibs[0] = first;
         // Alarm announcements ask for the configuration information too (ETSI TS 103 176, clause 7.2.4).
         if (e.reconfiguration_count >= 0 || e.alarm) {
             const Bytes information = fig_0_7(e);
@@ -736,10 +833,10 @@ private:
         }
         std::size_t at = 0;
         for (const Bytes& figure : mci) {
-            while (at < kFibsPerPeriod && fibs[at].size() + figure.size() > kFibDataBytes) {
+            while (at < fibs.size() && fibs[at].size() + figure.size() > kFibDataBytes) {
                 ++at;
             }
-            if (at == kFibsPerPeriod) {
+            if (at == fibs.size()) {
                 return false;
             }
             fibs[at].insert(fibs[at].end(), figure.begin(), figure.end());
@@ -748,7 +845,7 @@ private:
     }
 
     // Puts a FIG in the first FIB that has room for it. False when none has.
-    static bool put(std::array<Bytes, kFibsPerPeriod>& fibs, const Bytes& figure) {
+    static bool put(std::vector<Bytes>& fibs, const Bytes& figure) {
         const auto fib = std::find_if(fibs.begin(), fibs.end(),
                                       [&figure](const Bytes& f) { return f.size() + figure.size() <= kFibDataBytes; });
         if (fib == fibs.end()) {
@@ -759,7 +856,7 @@ private:
     }
 
     // Puts FIGs wherever there is room, first FIB first. False when one of them did not fit.
-    static bool fill(std::array<Bytes, kFibsPerPeriod>& fibs, const std::vector<Bytes>& figs) {
+    static bool fill(std::vector<Bytes>& fibs, const std::vector<Bytes>& figs) {
         bool all = true;
         for (const Bytes& figure : figs) {
             all = put(fibs, figure) && all;
@@ -769,7 +866,7 @@ private:
 
     // Fills the room left with the rotating FIGs, each at most once, the one that has waited the largest part of its time
     // first.
-    static void schedule(std::array<Bytes, kFibsPerPeriod>& fibs, std::vector<Item>& items, long period) {
+    static void schedule(std::vector<Bytes>& fibs, std::vector<Item>& items, long period) {
         std::vector<std::size_t> order(items.size());
         std::iota(order.begin(), order.end(), std::size_t{0});
         std::stable_sort(order.begin(), order.end(), [&items, period](std::size_t a, std::size_t b) {
@@ -784,7 +881,13 @@ private:
     }
 
     void build_period() {
-        place(ensemble_, cif_count_, mci_[periods_ % mci_.size()], period_);
+        place(ensemble_,
+              pending_ ? fig_0_0(ensemble_, cif_count_, change_, switch_at_ % 250U) : fig_0_0(ensemble_, cif_count_),
+              mci_[periods_ % mci_.size()], period_);
+        // The configuration to come, in turn, in the room that is left, before the labels.
+        for (std::size_t sent = 0; pending_ && sent < next_mci_.size() && put(period_, next_mci_[next_at_]); ++sent) {
+            next_at_ = (next_at_ + 1) % next_mci_.size();
+        }
         const long now = static_cast<long>(periods_);
         std::vector<Switching> announced;
         for (const Announcement& a : active_) {
@@ -810,7 +913,13 @@ private:
     Ensemble ensemble_;
     std::vector<std::vector<Bytes>> mci_;  // one group for each period, in turn
     std::vector<Item> items_;
-    std::array<Bytes, kFibsPerPeriod> period_;
+    std::vector<Bytes> period_;
+    std::shared_ptr<Carousel> pending_;  // the configuration announced and not yet in use
+    std::vector<Bytes> next_mci_;
+    std::size_t next_at_ = 0;
+    unsigned switch_at_ = 0;
+    unsigned change_ = 0;
+    std::size_t generation_ = 0;
     unsigned cif_count_ = 0;
     bool configured_ = false;
     DateTime time_;
