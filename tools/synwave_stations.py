@@ -8,7 +8,8 @@
 
     python3 synwave_stations.py --config stations.conf
 
-For each station it takes a stream (with a backup address and a fallback file), evens its loudness, meters it, hands it to a
+For each station it takes a stream (with a backup address and a fallback file), evens its loudness (with our own leveller,
+inside this process, or with the loudnorm filter of ffmpeg), meters it, hands it to a
 DAB+ encoder with the title of the stream as dynamic label and the logo as slide, and runs synwave_chain.py with the
 multiplex that follows from the list, which writes ETI and EDI. A small API on the loopback address adds, changes and
 removes stations, gives the levels and the audio of each one, and plays one on the audio output of this computer.
@@ -42,8 +43,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import chain_network  # noqa: E402
 import station_audio as audio  # noqa: E402
+import station_leveller as levelling  # noqa: E402
 import station_model as model  # noqa: E402
 import station_net as net  # noqa: E402
+from station_languages import LANGUAGES  # noqa: E402
 from station_text import dab_label  # noqa: E402
 from synwave_chain import find_program  # noqa: E402
 
@@ -76,7 +79,8 @@ DEFAULTS = {
     "ensemble_short_label": "SYNWAVE", "ecc": "E2", "lto_half_hours": "auto", "eti_tcp_listen": "127.0.0.1:9101",
     "edi_tcp_listen": "127.0.0.1:9100", "edi_udp": "", "channel": "12B", "retry_s": "2", "retry_max_s": "120",
     "probe_s": "30", "probe_max_s": "300", "stall_s": "8", "dead_air_s": "30", "private_networks": "",
-    "write_eti_file": "on", "write_edi_file": "on",
+    "write_eti_file": "off", "write_edi_file": "off",
+    "leveller": "synwave", "leveller_fallback": "on", "leveller_library": "",
 }
 SWITCH = {"on": True, "true": True, "yes": True, "1": True, "off": False, "false": False, "no": False, "0": False}
 
@@ -96,7 +100,7 @@ def load_config(path: Path) -> dict:
             raise ConfigError(f"line {number}: unknown key or no value: {key}")
         values[key] = value
     folder = path.resolve().parent
-    for key in ("data_dir", "seed_file", "token_file", "statistics_file", "chain_program"):
+    for key in ("data_dir", "seed_file", "token_file", "statistics_file", "chain_program", "leveller_library"):
         if values[key]:
             values[key] = str((folder / values[key]).resolve())
     values["chain_program"] = values["chain_program"] or str(Path(__file__).resolve().parent / "synwave_chain.py")
@@ -106,7 +110,9 @@ def load_config(path: Path) -> dict:
         raise ConfigError("encoder is synwave, odr, custom or none")
     if values["encoder"] == "custom" and not values["encoder_command"]:
         raise ConfigError("encoder = custom needs encoder_command")
-    for key in ("write_eti_file", "write_edi_file", "encoder_fallback"):
+    if values["leveller"] not in levelling.LEVELLERS:
+        raise ConfigError("leveller is synwave or loudnorm")
+    for key in ("write_eti_file", "write_edi_file", "encoder_fallback", "leveller_fallback"):
         if values[key].lower() not in SWITCH:
             raise ConfigError(f"{key} is on or off")
     host, _, port = values["listen"].rpartition(":")
@@ -510,7 +516,9 @@ class Channel:
         if item["fallback_file"]:
             sources.append(("file", str(service.data / "media" / item["fallback_file"])))
         self.external = bool(item["external_encoder"])
-        self.selector = ExternalInput() if self.external else service.selector(sources, item["loudness"], item["tls_verify"])
+        self.sources = sources
+        self.leveller_kind, self.leveller_missing = ("", "") if self.external else service.leveller_of(item)
+        self.selector = ExternalInput() if self.external else service.selector(sources, self.leveller_kind, item["tls_verify"])
         self.meter = audio.Meter()
         self.encoder = self.padder = None
         self.encoder_kind, self.fallback = "", ""
@@ -548,6 +556,16 @@ class Channel:
         if self.fallback:
             print(f"synwave-stations: station {item['id']}: our encoder "
                   f"{'keeps failing' if why == 'failed' else 'is not installed'}: ODR-AudioEnc is used", file=sys.stderr)
+
+    def make_leveller(self) -> None:
+        """Takes the leveller in force; the sources are opened again when it is another one."""
+        if self.external:
+            return
+        kind, self.leveller_missing = self.service.leveller_of(self.item)
+        if kind != self.leveller_kind:
+            self.leveller_kind = kind
+            self.selector.stop()
+            self.selector = self.service.selector(self.sources, kind, self.item["tls_verify"])
 
     @property
     def title(self) -> str:
@@ -621,6 +639,8 @@ class Channel:
             found.append({"code": "DEAD_AIR", "severity": "warning"})
         if self.fallback:
             found.append({"code": "ENCODER_FALLBACK", "severity": "warning", "reason": self.fallback})
+        if self.leveller_missing:
+            found.append({"code": "LEVELLER_FALLBACK", "severity": "warning", "reason": self.leveller_missing})
         if not self.service.store.output:
             return found  # no encoder runs while the output is stopped
         if self.external:
@@ -668,7 +688,7 @@ class Preview:
 
     def __init__(self, service: "Service", item: dict, sources: list):
         self.name, self.station, self.url = item["name"], item["id"], item["url"]
-        self.selector = service.selector(sources, item["loudness"], item["tls_verify"])
+        self.selector = service.selector(sources, service.leveller_of(item)[0], item["tls_verify"])
         self.tls_item = item
         self.meter = audio.Meter()
         self.listeners: list = []
@@ -714,6 +734,7 @@ class Service:
         self.render_lock = threading.Lock()  # rendering a slide must not hold up the clock
         self.channels: dict = {}
         self.available = installed(config)
+        self.leveller_library = levelling.Library.open(config["leveller_library"])
         self.events: deque = deque(maxlen=EVENTS_KEPT)
         self.stopping = threading.Event()
         self.chain = None
@@ -726,13 +747,25 @@ class Service:
         self.policy = net.Policy.parse(config["private_networks"])
         self.proxy = net.Proxy(self.policy, lambda message: print(f"synwave-stations: refused: {message}", file=sys.stderr))
 
-    def selector(self, sources: list, loudness: bool, verify: bool = True) -> audio.Selector:
+    def general_leveller(self) -> str:
+        return self.store.leveller or self.config["leveller"]
+
+    def leveller_of(self, item: dict) -> tuple:
+        """(leveller of a station or "" when its loudness is left as it is, why it is not the one asked for)."""
+        if not item["loudness"]:
+            return "", ""
+        return levelling.leveller_of(item.get("leveller") or self.general_leveller(), self.leveller_library is not None,
+                                     SWITCH[self.config["leveller_fallback"].lower()])
+
+    def selector(self, sources: list, leveller: str, verify: bool = True) -> audio.Selector:
+        """The sources of one programme, levelled with `leveller` ("synwave", "loudnorm" or "" for none)."""
         config, opens = self.config, {}
 
         def decoder(kind: str, spec: str):
             opens[spec] = opens.get(spec, -1) + 1  # the next address of a playlist at each new try
-            return audio.Decoder(spec, kind == "file", loudness, config["ffmpeg_program"], policy=self.policy,
-                                 proxy=self.proxy.url, entry=opens[spec], verify=verify).start()
+            own = levelling.Leveller(self.leveller_library) if leveller == "synwave" else None
+            return audio.Decoder(spec, kind == "file", leveller == "loudnorm", config["ffmpeg_program"], policy=self.policy,
+                                 proxy=self.proxy.url, entry=opens[spec], verify=verify, leveller=own).start()
 
         return audio.Selector(sources, decoder, **{key: float(config[key]) for key in
                                                    ("stall_s", "dead_air_s", "retry_s", "retry_max_s", "probe_s", "probe_max_s")})
@@ -820,6 +853,19 @@ class Service:
             for channel in self.channels.values():
                 channel.make_encoder()
             return {"encoder": choice or self.config["encoder"]}
+
+    def set_leveller(self, data: dict) -> dict:
+        """{"leveller": "synwave" | "loudnorm" | ""}: the general leveller of the stations that do not name one; "": the
+        one of the settings file."""
+        choice = data.get("leveller")
+        if set(data) != {"leveller"} or choice not in levelling.LEVELLERS + ("",):
+            raise model.StationError("leveller", "synwave, loudnorm or empty", "leveller")
+        with self.lock:
+            self.store.leveller = choice
+            self.store.save()
+            for channel in self.channels.values():
+                channel.make_leveller()
+            return {"leveller": self.general_leveller()}
 
     def files(self) -> dict:
         """Whether ETI and EDI are written to files: what a person chose, else the settings file."""
@@ -1174,13 +1220,13 @@ class Service:
                 channel = self.channels.get(item["id"])
                 entry = {**item, "capacity_units": model.units(item), "logo": self.logo(item["id"])[0], "on_air": "off", "title": "", "label_on_air": "",
                          "levels": None, "mux_input": None, "switches": 0, "stream_name": "", "stream_genre": "",
-                         "tls": model.tls_state(item), "encoder_in_use": "",
+                         "tls": model.tls_state(item), "encoder_in_use": "", "leveller_in_use": "",
                          "alarms": []}
                 if channel is not None:
                     decoder = channel.selector.decoder
                     headers = decoder.headers if decoder is not None else {}
                     entry["tls"] = model.tls_state(item, getattr(decoder, "hls", False))
-                    entry.update(encoder_in_use=channel.encoder_kind,
+                    entry.update(encoder_in_use=channel.encoder_kind, leveller_in_use=channel.leveller_kind,
                                  on_air=channel.selector.on_air, title=channel.title, label_on_air=channel.label or "",
                                  levels=channel.levels(), mux_input=inputs.get(item["id"]),
                                  switches=channel.selector.switches, stream_name=headers.get("icy-name", ""),
@@ -1195,6 +1241,10 @@ class Service:
                     "encoder": self.store.encoder or self.config["encoder"], "encoders": self.available,
                     "encoder_capabilities": capabilities(self.available, self.store.encoder or self.config["encoder"]),
                     "sbr_available": sbr_available(self.general()),
+                    "leveller": self.general_leveller(),
+                    "levellers": {"synwave": self.leveller_library is not None, "loudnorm": True},
+                    "loudness_target": {"lufs": levelling.TARGET_LUFS, "true_peak_dbtp": levelling.CEILING_DBTP},
+                    "languages": LANGUAGES,
                     "tls_switch": True,  # each station takes tls_verify
                     **({"channel_modes": channel_modes(self.general())} if channel_modes(self.general()) else {}),
                     "external_inputs": list(model.EXTERNAL_KINDS), "network": self.store.network, "outputs": self.outputs(),
@@ -1348,6 +1398,8 @@ def handler_of(service: Service, token: str):
                     return self.answer(200, service.set_network(self.json_body()))
                 if method == "PUT" and path == "/encoder":
                     return self.answer(200, service.set_encoder(self.json_body()))
+                if method == "PUT" and path == "/leveller":
+                    return self.answer(200, service.set_leveller(self.json_body()))
                 if method == "PUT" and path == "/files":
                     return self.answer(200, service.set_files(self.json_body()))
                 if method == "POST" and path == "/output":

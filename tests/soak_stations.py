@@ -279,6 +279,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--muxd", required=True)
     parser.add_argument("--minutes", type=float, default=15)
+    parser.add_argument("--leveller", default="/opt/synwave/dab/libsynwave-leveller.so")  # the installed one
     options = parser.parse_args()
     seconds = max(options.minutes * 60, SETTLE_S + 240)
 
@@ -308,6 +309,7 @@ def main() -> None:
     (folder / "out" / "media" / "reserve.mp3").write_bytes(SOUNDS["mp3"])
     (folder / "stations.conf").write_text(
         f"data_dir = out\nseed_file = seed.json\nmux_program = {Path(options.muxd).resolve()}\nprivate_networks = 127.0.0.1\n"
+        f"leveller_library = {Path(options.leveller).resolve()}\n"
         "stall_s = 6\ndead_air_s = 8\nretry_s = 2\nretry_max_s = 30\nprobe_s = 10\nprobe_max_s = 60\n", encoding="utf-8")
     log = (folder / "service.log").open("w+")
     service = subprocess.Popen([sys.executable, str(ROOT / "tools" / "synwave_stations.py"), "--config",

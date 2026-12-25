@@ -4,6 +4,20 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Streaming stations: our own loudness leveller, towards -23 LUFS with a true peak limit of -2 dBTP. It runs inside the service (the library `libsynwave-leveller.so`, built by the installer), looks 400 ms ahead, does not amplify silence and takes a small part of the processor time of the loudnorm filter of ffmpeg.
+- Streaming stations: the leveller is chosen for the service (`leveller` in the settings file or `PUT /leveller`) and for each station (field `leveller`): `synwave` or `loudnorm`. `GET /status` answers `leveller`, `levellers`, `loudness_target` and `leveller_in_use` of each station.
+- Streaming stations: when our leveller is not installed, loudnorm takes over and the station has the alarm `LEVELLER_FALLBACK`; `leveller_fallback = off` leaves the loudness as it is instead.
+- Streaming stations: `GET /status` lists in `languages` every language code of ETSI TS 101 756 a service can announce, each with its English name and its language tag.
+
+### Changed
+
+- Streaming stations: **our leveller is the one as shipped** (it was loudnorm). An installation that does not write `leveller` changes with the update; `leveller = loudnorm` keeps loudnorm.
+- Streaming stations: **writing ETI and EDI to files is off as shipped** (it was on). The live outputs over TCP and UDP are unchanged. An installation that needs the files and has not chosen them with `PUT /files` turns them on with that request or with `write_eti_file = on` and `write_edi_file = on`.
+- DAB chain: the example settings no longer write ETI and EDI files unless their lines are uncommented.
+- Streaming stations: the audio that goes to the encoder is copied once less.
+
 ## [0.0.8] - Encoder choice of each station with our own by default and lower processor use
 
 ### Added

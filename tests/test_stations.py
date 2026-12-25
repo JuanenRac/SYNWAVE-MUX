@@ -844,6 +844,7 @@ class Api(unittest.TestCase):
 
     def test_the_chain_settings_follow_the_list(self):
         self.ask("POST", "/stations", {"name": "One", "url": "http://127.0.0.1:1/a"})
+        self.ask("PUT", "/files", {"eti": True, "edi": True})
         multiplex, settings, active = self.service.chain_settings()
         self.assertTrue(active)
         self.assertIn("component = 1 dab+", multiplex)
@@ -880,7 +881,7 @@ class Api(unittest.TestCase):
         self.assertNotIn("channel_modes", report)  # no encoder here
         self.assertEqual(report["network"], chain_network.empty())
         self.assertEqual((report["outputs"]["edi_udp"], report["outputs"]["eti_tcp_listen"]), ("", "127.0.0.1:9101"))
-        self.assertTrue(report["outputs"]["eti_file"].endswith("out.eti"))
+        self.assertEqual((report["outputs"]["eti_file"], report["outputs"]["edi_file"]), ("", ""))  # as shipped
         destination = {"id": 1, "kind": "udp", "address": "192.0.2.1", "port": 12000, "enabled": True}
         self.assertEqual(self.ask("PUT", "/network", {"destinations": [destination], "watch_multiplex": True})[0], 200)
         self.assertEqual(json.loads(self.ask("GET", "/status")[1])["outputs"]["edi_udp"], "192.0.2.1:12000")
@@ -896,7 +897,11 @@ class Api(unittest.TestCase):
 
     def test_writing_eti_and_edi_to_files_can_be_switched_off(self):
         self.ask("POST", "/stations", {"name": "One", "url": "http://127.0.0.1:1/a"})
-        self.assertEqual(json.loads(self.ask("GET", "/status")[1])["files"], {"eti": True, "edi": True})  # as shipped
+        self.assertEqual(json.loads(self.ask("GET", "/status")[1])["files"], {"eti": False, "edi": False})  # as shipped
+        self.assertNotIn("_file = out.", self.service.chain_settings()[1])
+        status, body = self.ask("PUT", "/files", {"eti": True, "edi": True})
+        self.assertEqual((status, json.loads(body)["files"]), (200, {"eti": True, "edi": True}))
+        self.assertIn("mux.eti_file = out.eti", self.service.chain_settings()[1])
         status, body = self.ask("PUT", "/files", {"eti": False})
         self.assertEqual((status, json.loads(body)["files"]), (200, {"eti": False, "edi": True}))
         settings = self.service.chain_settings()[1]
@@ -912,8 +917,8 @@ class Api(unittest.TestCase):
             status, body = self.ask("PUT", "/files", value)
             self.assertEqual((status, json.loads(body)["code"]), (400, code))
         self.service.store.files = {}
-        self.service.config["write_eti_file"] = "off"  # the settings file, when nothing was chosen
-        self.assertEqual(self.service.files(), {"eti": False, "edi": True})
+        self.service.config["write_eti_file"] = "on"  # the settings file, when nothing was chosen
+        self.assertEqual(self.service.files(), {"eti": True, "edi": False})
 
     def test_the_general_encoder_is_chosen_from_the_interface_and_kept(self):
         self.assertIn(self.ask("PUT", "/encoder", {"encoder": "odr"})[0], (200,))
@@ -924,6 +929,41 @@ class Api(unittest.TestCase):
         for value in ({"encoder": "custom"}, {}, {"encoder": "odr", "other": 1}):
             status, body = self.ask("PUT", "/encoder", value)
             self.assertEqual((status, json.loads(body)["code"]), (400, "encoder"), value)
+
+    def test_the_leveller_is_chosen_for_the_service_and_for_a_station(self):
+        self.ask("POST", "/stations", {"name": "One", "url": "http://127.0.0.1:1/a"})
+        self.ask("POST", "/stations", {"name": "Two", "url": "http://127.0.0.1:1/b", "leveller": "loudnorm"})
+        report = json.loads(self.ask("GET", "/status")[1])
+        self.assertEqual((report["leveller"], report["levellers"]), ("synwave", {"synwave": False, "loudnorm": True}))
+        self.assertEqual(report["loudness_target"], {"lufs": -23.0, "true_peak_dbtp": -2.0})
+        # Ours is not on this computer: loudnorm takes over and says so; a station that asked for loudnorm has no alarm.
+        self.assertEqual([item["leveller_in_use"] for item in report["stations"]], ["loudnorm", "loudnorm"])
+        self.assertEqual([alarm["station"] for alarm in report["alarms"] if alarm["code"] == "LEVELLER_FALLBACK"], [1])
+        self.service.config["leveller_fallback"] = "off"
+        self.assertEqual(self.ask("PUT", "/leveller", {"leveller": "loudnorm"})[0], 200)
+        self.assertEqual(model.Store(self.service.store.path).leveller, "loudnorm")
+        self.assertEqual(self.service.channels[1].leveller_kind, "loudnorm")
+        self.assertEqual(self.ask("PUT", "/leveller", {"leveller": ""})[0], 200)
+        self.assertEqual(self.service.channels[1].leveller_kind, "")  # no fallback: left as it is
+        status, body = self.ask("PUT", "/stations/1", {"loudness": False})
+        self.assertEqual(status, 200, body)
+        self.assertEqual((self.service.channels[1].leveller_kind, self.service.channels[1].leveller_missing), ("", ""))
+        for value in ({"leveller": "other"}, {}, {"leveller": "synwave", "other": 1}):
+            status, body = self.ask("PUT", "/leveller", value)
+            self.assertEqual((status, json.loads(body)["code"]), (400, "leveller"), value)
+        status, body = self.ask("PUT", "/stations/1", {"leveller": "other"})
+        self.assertEqual((status, json.loads(body)["code"]), (400, "leveller"))
+
+    def test_every_language_of_the_standard_is_offered_and_taken(self):
+        languages = json.loads(self.ask("GET", "/status")[1])["languages"]
+        codes = [entry["code"] for entry in languages]
+        self.assertEqual(codes, sorted(set(codes)))
+        self.assertEqual(codes, [*range(0x2C), 0x40, *range(0x45, 0x80)])
+        for tag in ("es", "en", "de", "fr", "it", "pt", "ru", "uk", "ar", "zh", "hi", "ja", "ko", "tr", "el", "he"):
+            self.assertIn(tag, [entry["tag"] for entry in languages])
+        status, body = self.ask("POST", "/stations", {"name": "One", "url": "http://127.0.0.1:1/a", "language": 0x7E})
+        self.assertEqual(status, 201, body)
+        self.assertIn("language = 7E", self.service.chain_settings()[0])
 
     def test_only_names_change_without_stopping_the_multiplexer(self):
         class Running:
