@@ -4,6 +4,7 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+- README (eight languages) and architecture page: what the repository does today and the current number of automated tests.
 - Up to four DAB multiplexes at once: a chain service for each (`synwave-chain@2` to `@4`, `install_chain.sh --multiplexes`), and `cpu_affinity` to keep the multiplexer and the encoders on the fast cores of a machine with two kinds (`auto` by default, `off` or a list). The first chain is as it was. `tests/load_full.py` runs four multiplexes and eight FM signal engines at once (simulation) and reports CPU and memory.
 - CI: a push starts the workflow only on `main`, so a pull request is checked once.
 
