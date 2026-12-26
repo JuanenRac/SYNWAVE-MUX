@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+- Package build (started by hand): the mux part of the compute module as a package that, once signed and published with a release, Studio can install and take back.
+
 ## [0.0.9] - Own loudness leveller and the full list of station languages
 
 ### Added
