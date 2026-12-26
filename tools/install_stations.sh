@@ -7,6 +7,10 @@
 # The DAB+ streaming stations on Debian or Raspberry Pi OS "trixie", x86-64 or arm64, in one step:
 #
 #   sudo sh tools/install_stations.sh [--encoder SYNWAVE-ENCODER] [--no-odr] [--no-service]
+#   sudo sh install_stations.sh --programs FOLDER [--no-odr] [--no-service]
+#
+# --programs takes the built programs of FOLDER (the unpacked, verified package of a release): nothing is compiled or
+# downloaded from a repository, and the encoder is the one already installed in /opt/synwave/encoder.
 #
 # It installs ffmpeg, builds synwave-muxd from this folder and synwave-encoderd into /opt/synwave/encoder (from the folder
 # of --encoder, else from the SYNWAVE-ENCODER repository unless the encoder already there is new enough) and sets up the
@@ -20,12 +24,14 @@ set -eu
 SERVICE=yes
 ODR=yes
 ENCODER_SOURCE=
+PROGRAMS=
 while [ $# -gt 0 ]; do
     case "$1" in
         --no-service) SERVICE=no ;;
         --no-odr) ODR=no ;;
         --encoder) shift; ENCODER_SOURCE="${1:?--encoder needs a folder}" ;;
-        *) echo "usage: install_stations.sh [--encoder FOLDER] [--no-odr] [--no-service]" >&2; exit 2 ;;
+        --programs) shift; PROGRAMS="${1:?--programs needs a folder}" ;;
+        *) echo "usage: install_stations.sh [--encoder FOLDER | --programs FOLDER] [--no-odr] [--no-service]" >&2; exit 2 ;;
     esac
     shift
 done
@@ -41,6 +47,13 @@ command -v apt-get >/dev/null || fail "made for Debian and Raspberry Pi OS"
 . /etc/os-release
 [ "${VERSION_CODENAME:-}" = trixie ] || fail "made for Debian or Raspberry Pi OS trixie (this is ${VERSION_CODENAME:-unknown})"
 [ -z "$ENCODER_SOURCE" ] || [ -f "$ENCODER_SOURCE/tools/synwave_encoderd.cpp" ] || fail "$ENCODER_SOURCE is not SYNWAVE-ENCODER"
+if [ -n "$PROGRAMS" ]; then
+    [ -z "$ENCODER_SOURCE" ] || fail "--programs compiles nothing: it does not go with --encoder"
+    PROGRAMS="$(cd "$PROGRAMS" && pwd)"
+    for name in synwave-muxd libsynwave-leveller.so synwave_stations.py stations.example.json; do
+        [ -f "$PROGRAMS/$name" ] || fail "$PROGRAMS has no $name"
+    done
+fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
@@ -60,13 +73,23 @@ Signed-By: $KEYRING
 EOF
     apt-get update
 fi
-apt-get install -y --no-install-recommends ca-certificates python3 ffmpeg alsa-utils cmake g++ make git
+apt-get install -y --no-install-recommends ca-certificates python3 ffmpeg alsa-utils
+[ -n "$PROGRAMS" ] || apt-get install -y --no-install-recommends cmake g++ make git
 [ "$ODR" = no ] || apt-get install -y --no-install-recommends odr-audioenc odr-padenc
 
 BUILD="$(mktemp -d)"
 trap 'rm -rf "$BUILD"' EXIT
-cmake -S "$SOURCE" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release
-cmake --build "$BUILD" --target synwave-muxd synwave-leveller -j 2
+if [ -n "$PROGRAMS" ]; then
+    COMPILED="$PROGRAMS"
+    SCRIPTS="$PROGRAMS"
+    EXAMPLE="$PROGRAMS/stations.example.json"
+else
+    COMPILED="$BUILD"
+    SCRIPTS="$SOURCE/tools"
+    EXAMPLE="$SOURCE/docs/examples/stations.example.json"
+    cmake -S "$SOURCE" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$BUILD" --target synwave-muxd synwave-leveller -j 2
+fi
 
 # Whether the encoder that is installed knows what the services ask for.
 encoder_is_current() {
@@ -87,7 +110,12 @@ build_encoder() {
         install -m 755 "$BUILD/encoder/synwave-encoderd" "$ENCODER/"
 }
 
-if [ -n "$ENCODER_SOURCE" ] || ! encoder_is_current; then
+if [ -n "$PROGRAMS" ]; then
+    if ! encoder_is_current; then
+        [ "$ODR" = yes ] || fail "synwave-encoderd is not installed in $ENCODER and ODR-AudioEnc was left out (--no-odr)"
+        echo "install_stations: WARNING: synwave-encoderd is not installed; the stations are coded with ODR-AudioEnc" >&2
+    fi
+elif [ -n "$ENCODER_SOURCE" ] || ! encoder_is_current; then
     if ! build_encoder; then
         [ "$ODR" = yes ] || fail "synwave-encoderd could not be built and ODR-AudioEnc was left out (--no-odr)"
         echo "install_stations: WARNING: synwave-encoderd could not be built; the stations are coded with ODR-AudioEnc" >&2
@@ -97,12 +125,12 @@ fi
 install -d -m 755 "$TARGET"
 # The settings folder of an installed server keeps the permissions it has.
 [ -d "$SETTINGS" ] || install -d -m 755 "$SETTINGS"
-install -m 755 "$BUILD/synwave-muxd" "$TARGET/"
-install -m 644 "$BUILD/libsynwave-leveller.so" "$TARGET/"
+install -m 755 "$COMPILED/synwave-muxd" "$TARGET/"
+install -m 644 "$COMPILED/libsynwave-leveller.so" "$TARGET/"
 for name in chain_audio.py chain_cpu.py chain_network.py synwave_stations.py station_audio.py station_languages.py station_leveller.py station_model.py station_net.py station_text.py synwave_chain.py; do
-    install -m 644 "$SOURCE/tools/$name" "$TARGET/"
+    install -m 644 "$SCRIPTS/$name" "$TARGET/"
 done
-install -m 644 "$SOURCE/docs/examples/stations.example.json" "$TARGET/"
+install -m 644 "$EXAMPLE" "$TARGET/"
 [ "$SERVICE" = yes ] || { echo "install_stations: programs in $TARGET (no service)"; exit 0; }
 
 getent group synwave-dab >/dev/null || groupadd --system synwave-dab
