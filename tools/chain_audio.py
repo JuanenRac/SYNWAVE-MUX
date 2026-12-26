@@ -28,8 +28,14 @@ FFMPEG = "exec ffmpeg -nostdin -hide_banner -loglevel error"
 PCM = "-vn -f s16le -ar 48000 -ac 2 pipe:1"
 # A source chosen from outside the settings file (the apply file): what its object may hold, and what each codec takes.
 CHOSEN_FIELDS = ("subchannel", "codec", "input", "channel_mode", "sbr", "silence_after_s", "tls_verify", "psy_model",
-                 "resample", "input_rate")
-OPTIONAL_FIELDS = ("psy_model", "resample", "input_rate")  # told in "source_fields", for a client that may not know them
+                 "resample", "input_rate", "input_backup", "backup_after_s", "backup_return_s", "stereo_alarm_after_s")
+# Told in "source_fields", for a client that may not know them; "test_input" stands for the test: inputs.
+OPTIONAL_FIELDS = ("psy_model", "resample", "input_rate", "test_input", "input_backup", "stereo_alarm_after_s", "packets")
+PACKET_FIELDS = ("subchannel", "codec", "packets")  # of a source with codec "packets"
+PACKET_ADDRESSES = 16
+# Whole numbers of a source that goes with a backup input or the stereo alarm: (lowest, highest).
+BACKUP_TIMES = {"backup_after_s": (1, 3600), "backup_return_s": (0, 3600), "stereo_alarm_after_s": (0, 3600)}
+TEST_SIGNAL = re.compile(r"tone(:[0-9]{1,5})?|sweep|noise|channels")
 PSY_MODELS = ("improved", "classic", "tuned")
 INPUT_RATES = (8000, 192000)  # the lowest and the highest rate synwave-encoderd converts from
 CHOSEN_MAX = 64
@@ -59,6 +65,25 @@ def plain_name(value: str) -> bool:
             and "\\" not in value and ":" not in value and ".." not in value.split("/"))
 
 
+def test_signal(name: str) -> bool:
+    """A signal of synwave-encoderd: tone, tone:HZ (20 to 20000), sweep, noise or channels."""
+    found = TEST_SIGNAL.fullmatch(name)
+    return bool(found) and (found.group(1) is None or 20 <= int(found.group(1)[1:]) <= 20000)
+
+
+def packet_input_problem(value) -> str:
+    """Why a packet input of the apply file is not taken; an empty string when it is."""
+    if not isinstance(value, str) or not value or len(value) > URL_MAX or not printable(value):
+        return f"input is text of up to {URL_MAX} plain characters"
+    scheme, _, rest = value.partition(":")
+    if scheme == "dir":
+        return "" if plain_name(rest) else "dir: is followed by the name of a folder inside the audio folder"
+    if scheme == "udp":
+        found = re.fullmatch(r"(\[[0-9A-Fa-f:.%]+\]|[0-9]{1,3}(\.[0-9]{1,3}){3}):([0-9]{1,5})", rest)
+        return "" if found and 0 < int(found.group(3)) <= 65535 else "udp: is followed by IP:PORT"
+    return "a packet input is dir: or udp:"
+
+
 def chosen_input_problem(value) -> str:
     """Why an input is not taken from the apply file; an empty string when it is. Stricter than the settings file, which
     only the operator writes."""
@@ -74,13 +99,37 @@ def chosen_input_problem(value) -> str:
         if "@" in host:
             return "an address with a user name or password is not taken"
         return "" if re.fullmatch(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]{1,5})?", host) else "the address names no host"
+    if scheme == "test":
+        return "" if test_signal(rest) else "test: is followed by tone, tone:HZ, sweep, noise or channels"
     if scheme == "alsa":
         good = re.fullmatch(r"(default|sysdefault|hw|plughw|dsnoop)(:[A-Za-z0-9_=,]{1,48})?", rest)
         return "" if good else "alsa: is followed by default, hw:CARD,DEVICE, plughw:CARD,DEVICE or the like"
     if scheme == "rtp":
         found = re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,63}:([0-9]{1,5})", rest)
         return "" if found and 0 < int(found.group(1)) <= 65535 else "rtp: is followed by ADDRESS:PORT"
-    return "an input is file:, http://, https://, alsa:, sdp: or rtp:"
+    return "an input is file:, http://, https://, alsa:, sdp:, rtp: or test:"
+
+
+def parse_packets(item: dict, where: str) -> dict:
+    """A source with codec "packets" of the apply file."""
+    if not set(item) <= set(PACKET_FIELDS):
+        raise AudioError(where + "a packet source holds " + ", ".join(PACKET_FIELDS))
+    lines = item.get("packets")
+    if not isinstance(lines, list) or not 1 <= len(lines) <= PACKET_ADDRESSES:
+        raise AudioError(where + f"packets is a list of 1 to {PACKET_ADDRESSES} addresses")
+    found: dict = {}
+    for line in lines:
+        if not isinstance(line, dict) or set(line) != {"address", "input"}:
+            raise AudioError(where + "each packet address holds address and input")
+        address = line["address"]
+        if type(address) is not int or not 1 <= address <= 1021 or address in found:
+            raise AudioError(where + "address is a number from 1 to 1021, used once")
+        problem = packet_input_problem(line["input"])
+        if problem:
+            raise AudioError(where + problem)
+        found[address] = line["input"]
+    return {"subchannel": item["subchannel"], "codec": "packets",
+            "packets": [{"address": address, "input": found[address]} for address in sorted(found)]}
 
 
 def parse_chosen(value) -> list:
@@ -89,14 +138,17 @@ def parse_chosen(value) -> list:
         raise AudioError(f"a list of at most {CHOSEN_MAX} sources")
     found: dict = {}
     for item in value:
-        if not isinstance(item, dict) or not set(item) <= set(CHOSEN_FIELDS):
+        if not isinstance(item, dict) or not (item.get("codec") == "packets" or set(item) <= set(CHOSEN_FIELDS)):
             raise AudioError("a source holds " + ", ".join(CHOSEN_FIELDS))
         ident, codec = item.get("subchannel"), item.get("codec")
         if type(ident) is not int or not 0 <= ident <= 63 or ident in found:
             raise AudioError("subchannel is a number from 0 to 63, used once")
         where = f"sub-channel {ident}: "
+        if codec == "packets":
+            found[ident] = parse_packets(item, where)
+            continue
         if codec not in CODECS:
-            raise AudioError(where + "codec is aac or mp2")
+            raise AudioError(where + "codec is aac, mp2 or packets")
         problem = chosen_input_problem(item.get("input"))
         if problem:
             raise AudioError(where + problem)
@@ -113,7 +165,23 @@ def parse_chosen(value) -> list:
                 entry[name] = item[name]
         if "sbr" in entry and codec != "aac":
             raise AudioError(where + "sbr goes with aac")
-        if "tls_verify" in entry and not item["input"].startswith(("http://", "https://")):
+        backup = item.get("input_backup")
+        if backup is not None:
+            problem = chosen_input_problem(backup)
+            if problem:
+                raise AudioError(where + "input_backup: " + problem)
+            entry["input_backup"] = backup
+        for name, (low, high) in BACKUP_TIMES.items():
+            number = item.get(name)
+            if number is None:
+                continue
+            if type(number) is not int or not low <= number <= high:
+                raise AudioError(where + f"{name} is a number from {low} to {high}")
+            if name.startswith("backup_") and backup is None:
+                raise AudioError(where + f"{name} goes with input_backup")
+            entry[name] = number
+        addresses = [item["input"]] + ([backup] if backup is not None else [])
+        if "tls_verify" in entry and not any(value.startswith(("http://", "https://")) for value in addresses):
             raise AudioError(where + "tls_verify goes with an http:// or https:// address")
         model = item.get("psy_model")
         if model is not None:
@@ -168,7 +236,7 @@ class AudioSource:
         scheme, colon, rest = spec.partition(":")
         if not colon or not rest:
             raise AudioError(f"{codec}: is followed by file:PATH, an http:// or https:// address, alsa:DEVICE, "
-                             "sdp:FILE or rtp:ADDRESS:PORT")
+                             "sdp:FILE, rtp:ADDRESS:PORT or test:SIGNAL")
         if scheme in ("file", "sdp"):
             self.kind = scheme
             self.path = (folder / rest).resolve()
@@ -191,8 +259,12 @@ class AudioSource:
             self.need("arecord", "a sound card")
         elif scheme == "rtp":
             self.kind = scheme
+        elif scheme == "test":
+            if not test_signal(rest):
+                raise AudioError("test: is followed by tone, tone:HZ, sweep, noise or channels")
+            self.kind = scheme
         else:
-            raise AudioError(f"{codec}:{scheme}: is not an input; use file:, http://, https://, alsa:, sdp: or rtp:")
+            raise AudioError(f"{codec}:{scheme}: is not an input; use file:, http://, https://, alsa:, sdp:, rtp: or test:")
         self.value = spec
 
     @staticmethod
@@ -204,7 +276,20 @@ class AudioSource:
     def live(self) -> bool:
         return self.kind != "file"
 
-    def encoder_lines(self, ident: int, run: Path) -> list:
+    def backup_lines(self, ident: int, run: Path, taken: list) -> list:
+        """The settings that make this the backup of the source whose lines are `taken`: its input, and the raw format and
+        decoder it needs, which synwave-encoderd shares between the two."""
+        set_already = {line.partition(" = ")[0] for line in taken}
+        lines = []
+        for line in self.encoder_lines(ident, run, f"audio_{ident}_backup"):
+            key, _, value = line.partition(" = ")
+            if key == "dab_input":
+                lines.append(f"dab_input_backup = {value}")
+            elif key in ("dab_input_format", "dab_input_channels", "dab_input_decoder") and key not in set_already:
+                lines.append(line)
+        return lines
+
+    def encoder_lines(self, ident: int, run: Path, link_name: str = None) -> list:
         """The dab_input settings of synwave-encoderd. Paths handed to a command go through a link of a plain name in
         `run`, since its command line takes ASCII only."""
         if self.kind == "file" and self.input_rate is not None:  # raw 16 bit stereo at that rate
@@ -216,12 +301,12 @@ class AudioSource:
             return [f"dab_input = sdp:{self.path}"]
         if self.kind == "alsa":
             return [f"dab_input = {self.value}", "dab_input_format = s16", "dab_input_channels = 2"]
-        if self.kind == "rtp":
+        if self.kind in ("rtp", "test"):
             return [f"dab_input = {self.value}"]
         pcm = ["dab_input_format = s16", "dab_input_channels = 2"]
         if self.kind == "file":
             suffix = self.path.suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,8}", self.path.suffix) else ""
-            link = run / f"audio_{ident}{suffix}"
+            link = run / f"{link_name or f'audio_{ident}'}{suffix}"
             run.mkdir(parents=True, exist_ok=True)
             if link.is_symlink() or link.exists():
                 link.unlink()
@@ -295,8 +380,12 @@ class Watch:
         dab = dab if isinstance(dab, dict) else {}
         given = dab.get("input") if isinstance(dab.get("input"), dict) else {}
         level = dab.get("level") if isinstance(dab.get("level"), dict) else None
-        return {"state": self.state if status is not None else "waiting", "restarts": given.get("restarts"),
-                "starved_frames": given.get("starved_frames"), "level": level if status is not None else None}
+        report = {"state": self.state if status is not None else "waiting", "restarts": given.get("restarts"),
+                  "starved_frames": given.get("starved_frames"), "level": level if status is not None else None}
+        backup = given.get("backup")
+        if status is not None and isinstance(backup, dict):  # only while a backup input is named
+            report["backup"] = {"active": backup.get("active") is True, "switches": backup.get("switches")}
+        return report
 
     def message(self, status) -> str:
         if self.state == "ok":
