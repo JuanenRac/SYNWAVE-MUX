@@ -24,6 +24,7 @@
 
 #include "synwave/byte_queue.hpp"
 #include "synwave/dab_time.hpp"
+#include "synwave/destination.hpp"
 #include "synwave/edi_out.hpp"
 #include "synwave/multiplex.hpp"
 #include "synwave/multiplex_config.hpp"
@@ -68,19 +69,8 @@ struct PacketSpec {
     Endpoint endpoint;
 };
 
-// One more place the EDI goes to, with its own protection: a UDP address (unicast or multicast, AF packets or PFT
-// fragments) or a TCP server this service connects to, and connects again to after a cut.
-struct Destination {
-    unsigned id = 0;
-    bool tcp = false;
-    Endpoint endpoint;
-    bool pft = false;
-    int fec = -1;  // lost fragments of a packet that can be made again, 0 to 5; -1 without Reed-Solomon
-    std::uint32_t hold_ms = 0;  // TCP: what is made during a cut this long is sent when the connection is back
-    bool enabled = false;  // destination.N.enabled; nothing is sent while off
-};
-
-constexpr unsigned kMaxDestinations = 16;
+using out::Destination;
+using out::kMaxDestinations;
 
 struct ServiceConfig {
     std::string multiplex_file;
@@ -108,6 +98,9 @@ struct ServiceConfig {
     std::uint64_t max_frames = 0;  // 0 runs until stopped
     bool time_stamps = true;
     unsigned tai_utc = 37;
+    std::string tai_utc_file;       // a leap second bulletin that says tai_utc instead
+    bool mnsc_time = false;         // the date and time in MNSC, for readers of ETI
+    std::uint32_t reorder_window = 0;  // packets held on a network input of one path for a missing or late one; 0 none
     std::uint32_t tist_offset_ms = 0;  // added to the time of each frame
     bool require_synced_clock = false;
     std::uint32_t time_holdover_s = 0;  // with the above: how long time stamps go on after the clock loses its source
@@ -132,35 +125,6 @@ inline bool endpoint(std::string_view text, Endpoint& out) {
     return udp::detail::endpoint(out.address, out.port, ignored);
 }
 
-// "udp:ADDRESS:PORT [pft] [fec=N]" or "tcp:ADDRESS:PORT [hold=MILLISECONDS]".
-inline bool destination(const std::string& text, Destination& out) {
-    std::istringstream words(text);
-    std::string first;
-    if (!(words >> first) || first.size() < 5) {
-        return false;
-    }
-    const std::string kind = first.substr(0, 4);
-    if ((kind != "udp:" && kind != "tcp:") || !endpoint(std::string_view(first).substr(4), out.endpoint) || out.endpoint.port == 0) {
-        return false;
-    }
-    out.tcp = kind == "tcp:";
-    for (std::string word; words >> word;) {
-        unsigned long lost = 0;
-        if (!out.tcp && word == "pft" && !out.pft) {
-            out.pft = true;
-        } else if (!out.tcp && word.rfind("fec=", 0) == 0 && out.fec < 0 &&
-                   synwave::mux::detail::to_unsigned(std::string_view(word).substr(4), 10, lost) && lost <= pft::kMaxRecoverable) {
-            out.fec = static_cast<int>(lost);
-        } else if (out.tcp && word.rfind("hold=", 0) == 0 && out.hold_ms == 0 &&
-                   synwave::mux::detail::to_unsigned(std::string_view(word).substr(5), 10, lost) && lost >= 24 && lost <= 60000) {
-            out.hold_ms = static_cast<std::uint32_t>(lost);
-        } else {
-            return false;
-        }
-    }
-    return out.fec < 0 || out.pft;  // the FEC is part of PFT
-}
-
 }  // namespace detail
 
 // Reads "key = value" lines ('#' starts a comment line). An empty string on success; otherwise `config` is left unchanged
@@ -169,7 +133,7 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
     ServiceConfig c;
     std::string output_lines;  // the keys of the EDI output are read by its own parser
     std::map<unsigned, Endpoint> second_paths;
-    std::map<unsigned, bool> switches;  // destination.N.enabled
+    out::DestinationLines destinations;
     std::istringstream lines{std::string(text)};
     std::string raw;
     std::size_t number = 0;
@@ -228,24 +192,16 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
             if (ok) {
                 second_paths[static_cast<unsigned>(whole)] = e;
             }
-        } else if (key.rfind("destination.", 0) == 0 && key.size() > 20 && key.compare(key.size() - 8, 8, ".enabled") == 0) {
-            bool on = false;
-            ok = synwave::mux::detail::to_unsigned(std::string_view(key).substr(12, key.size() - 20), 10, whole) &&
-                 whole >= 1 && whole <= kMaxDestinations && synwave::mux::detail::to_bool(value, on) &&
-                 switches.emplace(static_cast<unsigned>(whole), on).second;
         } else if (key == "zmq_enabled") {
             ok = synwave::mux::detail::to_bool(value, c.zmq_enabled);
-        } else if (key.rfind("destination.", 0) == 0) {
-            Destination d;
-            ok = synwave::mux::detail::to_unsigned(std::string_view(key).substr(12), 10, whole) && whole >= 1 &&
-                 whole <= kMaxDestinations && detail::destination(value, d);
-            d.id = static_cast<unsigned>(whole);
-            for (const Destination& other : c.destinations) {
-                ok = ok && other.id != d.id;
-            }
-            if (ok) {
-                c.destinations.push_back(d);
-            }
+        } else if (out::DestinationLines::mine(key)) {
+            ok = destinations.take(key, value);
+        } else if (key == "reorder_window") {
+            count(c.reorder_window, 0, 64);
+        } else if (key == "mnsc_time") {
+            ok = synwave::mux::detail::to_bool(value, c.mnsc_time);
+        } else if (key == "tai_utc_file") {
+            c.tai_utc_file = value;
         } else if (key.rfind("packet.", 0) == 0) {
             PacketSpec p;
             const std::size_t dot = key.find('.', 7);
@@ -349,17 +305,8 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
         }
         first->second.second = entry.second;
     }
-    for (const auto& entry : switches) {
-        bool found = false;
-        for (Destination& d : c.destinations) {
-            if (d.id == entry.first) {
-                d.enabled = entry.second;
-                found = true;
-            }
-        }
-        if (!found) {
-            return "destination." + std::to_string(entry.first) + ".enabled needs a destination." + std::to_string(entry.first);
-        }
+    if (const std::string wrong = destinations.finish(c.destinations); !wrong.empty()) {
+        return wrong;
     }
     const std::string problem = edi::parse_output_config(output_lines, c.output);
     if (!problem.empty()) {
@@ -507,6 +454,9 @@ struct Input {
     bool disabled = false;  // a zmq input with zmq_enabled off: nothing is opened and it sends zeros
     int level_left = -1;  // the audio levels an encoder reports over ZeroMQ, 0 to 32767; -1 none
     int level_right = -1;
+    std::string encoder;        // name and version an EDI encoder sends
+    bool has_stamp = false;     // its packets carry a time stamp,
+    std::int64_t ahead_ms = 0;  // this far ahead of the clock when the last one arrived
     net::AfSplitter splitter;
     std::unique_ptr<link::Receiver> receiver;  // network inputs only
     Bytes file;
@@ -520,18 +470,6 @@ struct Input {
     std::size_t silent_frames = 0;  // frames in a row made of zeros
     std::size_t connections = 0;
     std::size_t fragments_seen = 0;  // bad PFT fragments already counted
-};
-
-// One destination at work.
-struct Output {
-    Destination spec;
-    std::unique_ptr<edi::Packetizer> packetizer;
-    udp::Sender udp;
-    net::TcpClient tcp;
-    std::size_t packets = 0;  // datagrams sent, or AF packets written to a TCP connection
-    std::size_t errors = 0;   // datagrams the system did not take
-    std::size_t discarded = 0;  // AF packets made while there was no TCP connection
-    std::deque<Bytes> held;     // those kept for hold_ms
 };
 
 class Service {
@@ -568,11 +506,12 @@ public:
                 return "input." + std::to_string(entry.first) + " names a sub-channel that does not exist";
             }
         }
-        if (!config.iq_file.empty() && ensemble.mode != 1) {
-            return "iq_file needs transmission mode I";
-        }
         if (config.require_synced_clock && clock_probe_() != std::optional<bool>(true)) {
             return "the system clock is not synchronised (require_synced_clock)";
+        }
+        bulletin_ = dab::LeapBulletin();
+        if (!config.tai_utc_file.empty() && (!read_bulletin() || bulletin_.at(unix_ms / 1000) == 0)) {
+            return "no TAI-UTC difference for now in " + config.tai_utc_file;
         }
         ensemble_ = ensemble;
         inputs_.clear();
@@ -620,19 +559,15 @@ public:
             return "second path: " + problem;
         }
         packetizer_ = std::make_unique<edi::Packetizer>(config.output);
-        edi::OutputConfig plain;  // files and TCP carry AF packets without PFT
+        edi::OutputConfig plain;  // files, TCP and the destinations start from AF packets without PFT
         stream_packetizer_ = std::make_unique<edi::Packetizer>(plain);
         outputs_.clear();
         for (const Destination& d : config.destinations) {
-            auto output = std::make_unique<Output>();
-            output->spec = d;
-            if (d.enabled) {  // otherwise listed in the state, with nothing opened
-                problem = open_destination(*output);
-                if (!problem.empty()) {
-                    return "destination." + std::to_string(d.id) + ": " + problem;
-                }
+            auto output = std::make_unique<out::Output>(d);  // one that is off opens nothing and is listed in the state
+            problem = output->open();
+            if (!problem.empty()) {
+                return "destination." + std::to_string(d.id) + ": " + problem;
             }
-            output->packetizer = std::make_unique<edi::Packetizer>(destination_settings(d));
             outputs_.push_back(std::move(output));
         }
         multiplex_text_ = text;
@@ -641,6 +576,7 @@ public:
         start_ms_ = config.start_time != 0 ? config.start_time * 1000 : unix_ms;
         start_ms_ -= start_ms_ % dab::kFrameMs;
         frames_ = 0;
+        destination_packetizer_ = edi::Packetizer(edi::OutputConfig());
         clock_lost_ms_.reset();
         open_ = true;
         return std::string();
@@ -702,13 +638,31 @@ public:
         if (verb == "help") {
             return "{\"ok\":true,\"commands\":[\"status\",\"show\",\"label ensemble|SID TEXT [SHORT]\",\"pty SID CODE|off\","
                    "\"announce CLUSTER TYPE SUBCHANNEL\",\"announce CLUSTER off\",\"input N on|off\",\"destination N on|off\","
-                   "\"reload\",\"reconfigure\"]}\n";
+                   "\"reload\",\"reconfigure\",\"settings\",\"set KEY VALUE\",\"packet SUBCHANNEL ADDRESS on|off\"]}\n";
         }
         if (verb == "status") {
             return status(unix_ms);
         }
         if (verb == "show") {
             return show();
+        }
+        if (verb == "settings") {
+            return settings(unix_ms);
+        }
+        if (verb == "set" && words.size() == 3) {
+            return answer(set_value(words[1], words[2], unix_ms));
+        }
+        if (verb == "packet" && words.size() == 4 && synwave::mux::detail::to_unsigned(words[1], 10, one) &&
+            synwave::mux::detail::to_unsigned(words[2], 10, two) && synwave::mux::detail::to_bool(words[3], on)) {
+            for (auto& input : inputs_) {
+                for (const auto& source : input->data_sources) {
+                    if (input->id == one && source.first.address == two) {
+                        input->packets_of->pause(source.first.address, !on);
+                        return answer("");
+                    }
+                }
+            }
+            return answer("there is no packet address " + words[2] + " on sub-channel " + words[1]);
         }
         if (verb == "label" && (words.size() == 3 || words.size() == 4)) {
             fic::Ensemble wanted = ensemble_;
@@ -799,8 +753,8 @@ public:
                 return answer("there is no sub-channel " + words[1]);
             }
             for (auto& output : outputs_) {
-                if (output->spec.id == one) {
-                    return answer(set_destination(output, on));
+                if (output->spec().id == one) {
+                    return answer(output->set(on));
                 }
             }
             return answer("there is no destination " + words[1]);
@@ -830,6 +784,10 @@ public:
             take_over_inputs();
         }
         for (auto& input : inputs_) {
+            // A sub-channel that loses capacity units changes before the rest of an announced reconfiguration.
+            if (input->next_frame != 0 && multiplexer_.frame_bytes(input->id) == input->next_frame) {
+                switch_frame(*input);
+            }
             feed(*input);
         }
         const std::int64_t frame_ms = next_frame_ms() + config_.tist_offset_ms;
@@ -843,7 +801,10 @@ public:
             read_multiplex(config_.reconfiguration);
         }
         for (auto& output : outputs_) {
-            output->tcp.maintain(unix_ms);
+            output->maintain(unix_ms);
+        }
+        if (!config_.tai_utc_file.empty() && frames_ % 150000 == 149999) {  // about once an hour
+            read_bulletin();
         }
         if (!config_.control_file.empty() && frames_ % 42 == 0) {
             read_control();
@@ -860,7 +821,10 @@ public:
             }
         }
         if (config_.time_stamps && std::string_view(time_reference()) != "lost") {
-            dab::stamp(frame, frame_ms, config_.tai_utc);
+            dab::stamp(frame, frame_ms, tai_utc(frame_ms));
+            if (config_.mnsc_time) {
+                frame.mnsc = dab::mnsc_time(frame.frame_phase, frame_ms);
+            }
         }
         write(frame);
         ++frames_;
@@ -910,6 +874,26 @@ public:
                  << ",\"buffered_frames\":" << in->buffer.size() / in->frame << ",\"packets\":" << in->packets
                  << ",\"rejected\":" << in->rejected << ",\"underruns\":" << in->underruns
                  << ",\"overflow_bytes\":" << in->overflows << ",\"connections\":" << in->connections;
+            if (in->udp) {
+                list << ",\"pft_recovered_fragments\":" << in->receiver->pft_recovered()
+                     << ",\"pft_lost_packets\":" << in->receiver->pft_lost();
+            }
+            if (in->has_stamp) {
+                list << ",\"timestamp_ahead_ms\":" << in->ahead_ms;
+            }
+            if (!in->encoder.empty()) {
+                list << ",\"encoder\":\"" << in->encoder << "\"";
+            }
+            if (in->packets_of) {
+                list << ",\"packet_addresses\":[";
+                for (std::size_t i = 0; i < in->data_sources.size(); ++i) {
+                    const unsigned address = in->data_sources[i].first.address;
+                    list << (i == 0 ? "" : ",") << "{\"address\":" << address
+                         << ",\"waiting\":" << in->packets_of->waiting(address) << ",\"sent\":" << in->packets_of->sent(address)
+                         << ",\"on\":" << (in->packets_of->paused(address) ? "false" : "true") << "}";
+                }
+                list << "]";
+            }
             if (in->receiver) {
                 const link::SequenceStats& s = in->receiver->stats();
                 list << ",\"seq_lost\":" << s.lost << ",\"seq_duplicated\":" << s.duplicated
@@ -922,7 +906,7 @@ public:
                 }
                 list << "]";
             }
-            if (in->spec.kind == InputKind::Zmq && in->level_left >= 0) {
+            if (in->level_left >= 0) {
                 list << ",\"level_left\":" << in->level_left << ",\"level_right\":" << in->level_right;
             }
             list << "}";
@@ -931,22 +915,14 @@ public:
         std::ostringstream destinations;
         std::size_t destination_errors = 0;
         for (const auto& output : outputs_) {
-            destinations << (destinations.tellp() > 0 ? "," : "") << "{\"destination\":" << output->spec.id << ",\"kind\":\""
-                         << (output->spec.tcp ? "tcp" : "udp") << "\",\"enabled\":" << (output->spec.enabled ? "true" : "false")
-                         << ",\"packets\":" << output->packets;
-            if (output->spec.tcp) {
-                destinations << ",\"connected\":" << (output->tcp.connected() ? "true" : "false")
-                             << ",\"connections\":" << output->tcp.connections() << ",\"discarded\":" << output->discarded;
-                alarms += output->spec.enabled && !output->tcp.connected() ? 1U : 0U;
-            } else {
-                destinations << ",\"errors\":" << output->errors;
-                destination_errors += output->errors;
-            }
-            destinations << "}";
+            destinations << (destinations.tellp() > 0 ? "," : "") << output->json();
+            alarms += output->alarm() ? 1U : 0U;
+            destination_errors += output->errors();
         }
         const std::size_t errors = eti_.errors() + edi_.errors() + iq_.errors() + send_errors_ + destination_errors;
         out << "{\"service\":\"synwave-muxd\",\"frames\":" << frames_ << ",\"alarms\":" << alarms
-            << ",\"clock_synchronised\":" << (synced ? (*synced ? "true" : "false") : "null") << ",\"time_reference\":\"" << time_reference() << "\",\"resyncs\":" << resyncs_
+            << ",\"tai_utc\":" << tai_utc(next_frame_ms())
+            << ",\"tai_bulletin\":\"" << bulletin_state(unix_ms) << "\",\"clock_synchronised\":" << (synced ? (*synced ? "true" : "false") : "null") << ",\"time_reference\":\"" << time_reference() << "\",\"resyncs\":" << resyncs_
             << ",\"output_errors\":" << errors << ",\"tcp_clients\":" << fanout_.clients()
             << ",\"tcp_clients_dropped\":" << fanout_.dropped() << ",\"eti_tcp_clients\":" << eti_fanout_.clients()
             << ",\"eti_tcp_clients_dropped\":" << eti_fanout_.dropped() << ",\"control_errors\":" << control_errors_
@@ -999,6 +975,24 @@ private:
         reader.max_payload_bytes = 65535;
         reader.fic_bytes = ensemble_.mode == 3 ? 128U : 96U;
         const edi::ReadResult result = edi::read_frame(reader, packet);
+        if (result.ok()) {
+            if (result.frame.has_levels) {
+                input.level_left = result.frame.level_left;
+                input.level_right = result.frame.level_right;
+            }
+            if (!result.frame.encoder.empty()) {
+                input.encoder = result.frame.encoder;
+            }
+            if (result.frame.has_timestamp) {  // UTCO, seconds since 2000 and TSTA in units of 1/16384 ms
+                const Bytes& t = result.frame.timestamp;
+                const std::int64_t seconds = edi::detail_edi::be32(t.data() + 1);
+                const std::int64_t tsta = (static_cast<std::int64_t>(t[5]) << 16) | edi::detail_edi::be16(t.data() + 6);
+                if (seconds != 0) {
+                    input.has_stamp = true;
+                    input.ahead_ms = (seconds + dab::kUnix2000 - t[0]) * 1000 + tsta / 16384 - unix_ms;
+                }
+            }
+        }
         const edi::SubChannel* found = nullptr;
         if (result.ok()) {
             for (const edi::SubChannel& s : result.frame.sub_channels) {
@@ -1030,6 +1024,14 @@ private:
     }
 
     void receive(Input& input, std::int64_t unix_ms) {
+        if (input.udp && input.receiver->ordered() &&
+            unix_ms - input.last_data_ms > static_cast<std::int64_t>(config_.stale_ms)) {
+            std::vector<Bytes> delivered;  // the stream stopped: what waits for a missing packet is let go
+            input.receiver->flush(delivered);
+            for (const Bytes& packet : delivered) {
+                take(input, packet, unix_ms);
+            }
+        }
         for (auto& source : input.data_sources) {
             Bytes group;
             for (unsigned i = 0; source.second && i < 64 && source.second->receive(group); ++i) {
@@ -1224,7 +1226,9 @@ private:
         if (input->tcp || input->udp) {
             link::ReceiverConfig receiving;
             receiving.two_paths = input->udp_second != nullptr;
-            receiving.window = config_.redundancy_window;
+            receiving.ordered = input->udp && config_.reorder_window != 0;
+            receiving.window = receiving.two_paths ? std::max(config_.redundancy_window, config_.reorder_window)
+                                                   : config_.reorder_window;
             input->receiver = std::make_unique<link::Receiver>(receiving);
         }
         out = std::move(input);
@@ -1261,6 +1265,14 @@ private:
         return std::string();
     }
 
+    // The sub-channel takes the size of the organisation to come, with what its source already sent in that size.
+    static void switch_frame(Input& input) {
+        input.frame = input.next_frame;
+        input.buffer = std::move(input.next_buffer);
+        input.next_buffer.clear();
+        input.next_frame = 0;
+    }
+
     // The announced organisation is now on air: the inputs that stay keep their sockets, those that go are closed.
     void take_over_inputs() {
         std::vector<std::unique_ptr<Input>> now;
@@ -1273,11 +1285,10 @@ private:
             for (auto& input : inputs_) {
                 if (input && input->id == s.id) {
                     if (input->next_frame != 0) {
-                        input->frame = input->next_frame;
-                        input->buffer = std::move(input->next_buffer);
-                        input->next_buffer.clear();
-                        input->next_frame = 0;
-                        input->primed = false;
+                        switch_frame(*input);
+                    }
+                    if (input->packets_of && input->packets_of->fec() != (s.fec_scheme == 1)) {
+                        input->packets_of = std::make_unique<packet::Packetiser>(s.fec_scheme == 1);
                     }
                     now.push_back(std::move(input));
                     break;
@@ -1315,51 +1326,24 @@ private:
         out << "],\"services\":[";
         for (std::size_t i = 0; i < ensemble_.services.size(); ++i) {
             const fic::Service& s = ensemble_.services[i];
-            out << (i == 0 ? "" : ",") << "{\"sid\":" << s.sid << ",\"label\":\"" << json_text(s.label) << "\"}";
+            out << (i == 0 ? "" : ",") << "{\"sid\":" << s.sid << ",\"label\":\"" << json_text(s.label) << "\",\"components\":[";
+            for (std::size_t c = 0; c < s.components.size(); ++c) {
+                const fic::Component& part = s.components[c];
+                out << (c == 0 ? "" : ",") << "{\"subchannel\":" << part.subchannel_id << ",\"packet\":"
+                    << (part.packet ? "true" : "false");
+                if (part.packet) {
+                    out << ",\"address\":" << part.packet_address;
+                }
+                out << "}";
+            }
+            out << "]}";
+        }
+        out << "],\"destinations\":[";
+        for (std::size_t i = 0; i < outputs_.size(); ++i) {
+            out << (i == 0 ? "" : ",") << outputs_[i]->json();
         }
         out << "]}\n";
         return out.str();
-    }
-
-    // A destination switched on or off: it starts again with new sockets and keeps the numbering of its packets.
-    static std::string set_destination(std::unique_ptr<Output>& output, bool on) {
-        if (on == output->spec.enabled) {
-            return std::string();
-        }
-        auto fresh = std::make_unique<Output>();
-        fresh->spec = output->spec;
-        fresh->spec.enabled = on;
-        if (on) {
-            const std::string problem = open_destination(*fresh);
-            if (!problem.empty()) {
-                return problem;
-            }
-        }
-        fresh->packetizer = std::move(output->packetizer);
-        fresh->packets = output->packets;
-        fresh->errors = output->errors;
-        fresh->discarded = output->discarded;
-        output = std::move(fresh);
-        return std::string();
-    }
-
-    static edi::OutputConfig destination_settings(const Destination& d) {
-        edi::OutputConfig settings;
-        settings.udp_enabled = !d.tcp;
-        settings.udp_address = d.endpoint.address;
-        settings.udp_port = d.endpoint.port;
-        settings.pft_enabled = d.pft;
-        settings.pft.fec = d.fec >= 0;
-        settings.pft.recoverable = d.fec > 0 ? static_cast<unsigned>(d.fec) : 0;
-        return settings;
-    }
-
-    static std::string open_destination(Output& output) {
-        const Destination& d = output.spec;
-        if (d.tcp) {
-            return output.tcp.open(d.endpoint.address, d.endpoint.port) ? std::string() : "bad address";
-        }
-        return output.udp.open(destination_settings(d));
     }
 
     // One line from the client of the remote control at a time; with a token, nothing is done before "auth TOKEN".
@@ -1471,33 +1455,14 @@ private:
                 }
             }
         }
-        for (auto& output : outputs_) {
-            if (!output->spec.enabled) {
-                continue;
-            }
-            for (const Bytes& datagram : output->packetizer->packetize(frame)) {
-                if (!output->spec.tcp) {
-                    ++(output->udp.send(datagram) ? output->packets : output->errors);
-                } else if (output->tcp.connected()) {
-                    for (const Bytes& kept : output->held) {  // what the cut left behind goes first
-                        output->tcp.send(kept);
-                        ++output->packets;
-                    }
-                    output->held.clear();
-                    output->tcp.send(datagram);
-                    ++output->packets;
-                } else if (output->spec.hold_ms != 0) {
-                    output->held.push_back(datagram);
-                    if (output->held.size() > output->spec.hold_ms / dab::kFrameMs) {
-                        output->held.pop_front();
-                        ++output->discarded;
-                    }
-                } else {
-                    ++output->discarded;
+        if (!outputs_.empty()) {
+            for (const Bytes& packet : destination_packetizer_.packetize(frame)) {
+                for (auto& output : outputs_) {
+                    output->send(packet);
                 }
             }
         }
-        if (!config_.iq_file.empty() && ensemble_.mode == 1) {  // the modulator model is of mode I only
+        if (!config_.iq_file.empty()) {
             std::vector<dab::Sample> samples;
             if (modulator_.push(frame, samples) == dab::ModulatorResult::Complete) {
                 write_iq(samples);
@@ -1525,6 +1490,69 @@ private:
         iq_.write(out.data(), out.size());
     }
 
+    unsigned tai_utc(std::int64_t unix_ms) const {
+        const unsigned listed = config_.tai_utc_file.empty() ? 0U : bulletin_.at(unix_ms / 1000);
+        return listed >= 32 ? listed : config_.tai_utc;
+    }
+
+    // A file that cannot be read or holds nothing keeps what was read before.
+    bool read_bulletin() {
+        std::string text;
+        return read_file(path(config_.tai_utc_file), text) && dab::parse_leap_bulletin(text, bulletin_);
+    }
+
+    const char* bulletin_state(std::int64_t unix_ms) const {
+        if (config_.tai_utc_file.empty()) {
+            return "none";
+        }
+        return bulletin_.expires != 0 && unix_ms / 1000 >= bulletin_.expires ? "expired" : "current";
+    }
+
+    // The switches and figures that "set" changes.
+    std::string settings(std::int64_t unix_ms) const {
+        const auto word = [](bool on) { return on ? "true" : "false"; };
+        std::ostringstream out;
+        out << "{\"ok\":true,\"time_stamps\":" << word(config_.time_stamps) << ",\"mnsc_time\":" << word(config_.mnsc_time)
+            << ",\"tist_offset_ms\":" << config_.tist_offset_ms << ",\"tai_utc\":" << tai_utc(unix_ms)
+            << ",\"tai_bulletin\":\"" << bulletin_state(unix_ms) << "\",\"watch_multiplex\":" << word(config_.watch_multiplex)
+            << ",\"reconfiguration\":" << word(config_.reconfiguration)
+            << ",\"reconfiguration_lead_cifs\":" << config_.reconfiguration_lead_cifs
+            << ",\"zmq_enabled\":" << word(config_.zmq_enabled) << ",\"reorder_window\":" << config_.reorder_window << "}\n";
+        return out.str();
+    }
+
+    // An empty string when the setting was changed. It lasts until the service starts again.
+    std::string set_value(const std::string& key, const std::string& value, std::int64_t unix_ms) {
+        unsigned long number = 0;
+        bool on = false;
+        const auto in_range = [&value, &number](unsigned long lowest, unsigned long highest) {
+            return synwave::mux::detail::to_unsigned(value, 10, number) && number >= lowest && number <= highest;
+        };
+        bool* flag = key == "time_stamps"       ? &config_.time_stamps
+                     : key == "mnsc_time"       ? &config_.mnsc_time
+                     : key == "watch_multiplex" ? &config_.watch_multiplex
+                     : key == "reconfiguration" ? &config_.reconfiguration
+                                                : nullptr;
+        if (flag != nullptr) {
+            if (!synwave::mux::detail::to_bool(value, on)) {
+                return "on or off is expected";
+            }
+            *flag = on;
+        } else if (key == "tist_offset_ms" && in_range(0, 600000)) {
+            config_.tist_offset_ms = static_cast<std::uint32_t>(number);
+        } else if (key == "tai_utc" && in_range(32, 255)) {
+            if (!config_.tai_utc_file.empty() && bulletin_.at(unix_ms / 1000) != 0) {
+                return "tai_utc comes from tai_utc_file";
+            }
+            config_.tai_utc = static_cast<unsigned>(number);
+        } else if (key == "reconfiguration_lead_cifs" && in_range(fic::kShortestLead, fic::kLongestLead)) {
+            config_.reconfiguration_lead_cifs = static_cast<std::uint32_t>(number);
+        } else {
+            return "unknown setting or value out of range";
+        }
+        return std::string();
+    }
+
     ServiceConfig config_;
     std::string directory_;
     dab::Multiplexer multiplexer_;
@@ -1548,7 +1576,9 @@ private:
     udp::Sender sender_second_;
     std::unique_ptr<edi::Packetizer> packetizer_;
     std::unique_ptr<edi::Packetizer> stream_packetizer_;
-    std::vector<std::unique_ptr<Output>> outputs_;
+    std::vector<std::unique_ptr<out::Output>> outputs_;
+    edi::Packetizer destination_packetizer_{edi::OutputConfig()};  // the AF packets of every destination
+    dab::LeapBulletin bulletin_;
     std::string multiplex_text_;  // the last one read
     std::string refused_;         // why the last changed multiplex file was not taken
     std::size_t updates_ = 0;

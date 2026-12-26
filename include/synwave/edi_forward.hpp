@@ -7,12 +7,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "synwave/destination.hpp"
 #include "synwave/edi_out.hpp"
 #include "synwave/redundancy.hpp"
 #include "synwave/stream.hpp"
@@ -41,6 +43,8 @@ struct ForwardConfig {
     edi::OutputConfig output;  // UDP and PFT
     Endpoint tcp_listen;       // serves the AF packets to the programs that connect
     Endpoint tcp_connect;      // pushes the AF packets to a server
+    std::vector<out::Destination> destinations;  // destination.N, as in the multiplexer
+    std::uint32_t reorder_window = 0;  // one UDP path: packets held for a missing or late one; 0 none
     std::string status_file;
     std::uint32_t status_interval_ms = 1000;
     std::uint64_t max_packets = 0;  // 0 runs until stopped
@@ -77,6 +81,7 @@ inline bool returns(const Endpoint& to, const Endpoint& on) {
 inline std::string parse_forward_config(std::string_view text, ForwardConfig& config) {
     ForwardConfig c;
     std::string output_lines;  // the keys of the UDP output are read by its own parser
+    out::DestinationLines destinations;
     std::istringstream lines{std::string(text)};
     std::string raw;
     std::size_t number = 0;
@@ -116,6 +121,11 @@ inline std::string parse_forward_config(std::string_view text, ForwardConfig& co
         } else if (key == "redundancy_window") {
             ok = synwave::mux::detail::to_unsigned(view, 10, whole) && whole <= 64;
             c.redundancy_window = static_cast<std::uint32_t>(whole);
+        } else if (out::DestinationLines::mine(key)) {
+            ok = destinations.take(key, value);
+        } else if (key == "reorder_window") {
+            ok = synwave::mux::detail::to_unsigned(view, 10, whole) && whole <= 64;
+            c.reorder_window = static_cast<std::uint32_t>(whole);
         } else if (key == "tcp_listen") {
             ok = detail::endpoint(view, c.tcp_listen);
         } else if (key == "tcp_connect") {
@@ -156,6 +166,17 @@ inline std::string parse_forward_config(std::string_view text, ForwardConfig& co
     if (udp_loop || listen_loop || connect_loop || detail::returns(c.tcp_connect, c.tcp_listen)) {
         return "an output leads back to the input";
     }
+    if (const std::string wrong = destinations.finish(c.destinations); !wrong.empty()) {
+        return wrong;
+    }
+    for (const out::Destination& d : c.destinations) {
+        const Endpoint to{d.address, d.port};
+        const bool back = d.tcp ? (c.input == InputKind::TcpListen && detail::returns(to, c.source)) || detail::returns(to, c.tcp_listen)
+                                : udp_in && (detail::returns(to, c.source) || detail::returns(to, c.second_source));
+        if (back) {
+            return "destination." + std::to_string(d.id) + " leads back to the input";
+        }
+    }
     config = std::move(c);
     return std::string();
 }
@@ -183,7 +204,8 @@ public:
         config_ = config;
         link::ReceiverConfig receiving;
         receiving.two_paths = config.second_source.port != 0;
-        receiving.window = config.redundancy_window;
+        receiving.ordered = config.input == InputKind::Udp && config.reorder_window != 0;
+        receiving.window = receiving.two_paths ? std::max(config.redundancy_window, config.reorder_window) : config.reorder_window;
         receiver_ = link::Receiver(receiving);
         stats_ = ForwardStats();
         splitter_.reset();
@@ -212,6 +234,15 @@ public:
         if (config.tcp_connect.port != 0 && !push_.open(config.tcp_connect.address, config.tcp_connect.port)) {
             return "tcp_connect is not an IPv4 address and port";
         }
+        outputs_.clear();
+        for (const out::Destination& d : config.destinations) {
+            auto output = std::make_unique<out::Output>(d);
+            const std::string wrong = output->open();
+            if (!wrong.empty()) {
+                return "destination." + std::to_string(d.id) + ": " + wrong;
+            }
+            outputs_.push_back(std::move(output));
+        }
         std::string problem = sender_.open(config.output);
         if (!problem.empty()) {
             return problem;
@@ -227,6 +258,9 @@ public:
     // Takes what has arrived and sends it on. Never waits.
     void poll(std::int64_t now_ms) {
         push_.maintain(now_ms);
+        for (auto& output : outputs_) {
+            output->maintain(now_ms);
+        }
         std::vector<Bytes> delivered;
         if (config_.input == InputKind::Udp) {
             receive_udp(delivered, now_ms);
@@ -238,6 +272,9 @@ public:
         }
         fanout_.send(Bytes());  // takes new programs and writes what is waiting
         push_.flush();
+        for (auto& output : outputs_) {
+            output->flush();
+        }
     }
 
     const ForwardStats& stats() const { return stats_; }
@@ -260,7 +297,12 @@ public:
             << ",\"seq_lost\":" << s.lost << ",\"seq_duplicated\":" << s.duplicated << ",\"seq_reordered\":" << s.reordered
             << ",\"seq_restarts\":" << s.restarts << ",\"tcp_clients\":" << fanout_.clients()
             << ",\"tcp_clients_dropped\":" << fanout_.dropped() << ",\"tcp_connected\":" << (push_.connected() ? "true" : "false")
-            << "}\n";
+            << ",\"pft_recovered_fragments\":" << receiver_.pft_recovered() << ",\"pft_lost_packets\":" << receiver_.pft_lost()
+            << ",\"destinations\":[";
+        for (std::size_t i = 0; i < outputs_.size(); ++i) {
+            out << (i == 0 ? "" : ",") << outputs_[i]->json();
+        }
+        out << "]}\n";
         return out.str();
     }
 
@@ -321,6 +363,9 @@ private:
         ++stats_.forwarded;
         fanout_.send(packet);
         push_.send(packet);
+        for (auto& output : outputs_) {
+            output->send(packet);
+        }
         if (!sender_.is_open()) {
             return;
         }
@@ -344,6 +389,7 @@ private:
     }
 
     ForwardConfig config_;
+    std::vector<std::unique_ptr<out::Output>> outputs_;
     link::Receiver receiver_;
     net::UdpSource udp_;
     net::UdpSource udp_second_;

@@ -510,8 +510,8 @@ public:
 
     // A change of the organisation while running. It is announced in FIG 0/0 and the whole configuration to come is sent,
     // marked as the next one, during `lead` CIFs (24 to 248, taken to the start of a period of four); the CIF count goes on
-    // and the new configuration applies from then. An empty string on success; otherwise nothing changes. The 15 CIFs by
-    // which clause 6.5 delays or advances the data of a sub-channel that changes its size belong to the transmitter.
+    // and the new configuration applies from then. An empty string on success; otherwise nothing changes. The data of a
+    // sub-channel that loses capacity units changes 15 CIFs earlier: that is done by dab::Multiplexer.
     std::string reconfigure(const Ensemble& wanted, unsigned lead = kLongestLead) {
         if (!configured_) {
             return "the multiplexer is not configured";

@@ -132,6 +132,19 @@ public:
         return found == streams_.end() ? 0 : found->second.groups.size();
     }
 
+    // A stopped address keeps its data groups and sends none until it goes on.
+    void pause(unsigned address, bool stop) { streams_[address].paused = stop; }
+    bool paused(unsigned address) const {
+        const auto found = streams_.find(address);
+        return found != streams_.end() && found->second.paused;
+    }
+
+    // Data groups sent whole.
+    std::size_t sent(unsigned address) const {
+        const auto found = streams_.find(address);
+        return found == streams_.end() ? 0 : found->second.sent;
+    }
+
     // The next logical frame of the sub-channel: `size` bytes, a multiple of 24.
     Bytes frame(std::size_t size) {
         while (ready_.size() < size) {
@@ -147,6 +160,8 @@ private:
         std::deque<Bytes> groups;
         std::size_t at = 0;  // bytes of the first group already sent
         unsigned continuity = 0;
+        std::size_t sent = 0;
+        bool paused = false;
     };
 
     // One packet that ends where the frame (`room` bytes left) and the FEC table end, or before.
@@ -180,7 +195,7 @@ private:
                 it = streams_.begin();
             }
             Stream& s = it->second;
-            if (s.groups.empty()) {
+            if (s.groups.empty() || s.paused) {
                 continue;
             }
             const Bytes& group = s.groups.front();
@@ -196,6 +211,7 @@ private:
             if (last) {
                 s.groups.pop_front();
                 s.at = 0;
+                ++s.sent;
             }
             turn_ = it->first;
             return out;

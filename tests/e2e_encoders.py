@@ -5,7 +5,7 @@
 # GPL-3.0-or-later - see LICENSE
 # =============================================================================
 """An encoder of others against synwave-muxd, on one Linux computer: ODR-AudioEnc over ZeroMQ (DAB+ and DAB) and over
-EDI, and the EDI of the multiplexer to a second multiplexer (UDP with PFT and FEC) and to a TCP server. The ETI of both
+EDI (TCP, and UDP with FEC and time stamps), and the EDI of the multiplexer to a second multiplexer (UDP with PFT and FEC) and to a TCP server. The ETI of both
 is read back with SYNWAVE-TOOLS. A tone made here is the audio. No radio. The workflow `Interop` runs it; by hand:
 
     python3 tests/e2e_encoders.py --muxd M --tools SYNWAVE-TOOLS/src
@@ -47,6 +47,11 @@ component = 2 dab
 [service 4003]
 label = EDI DAB plus
 component = 3 dab+
+[subchannel 4]
+bitrate_kbps = 48
+[service 4004]
+label = EDI UDP FEC
+component = 4 dab+
 """
 
 
@@ -96,8 +101,8 @@ def main() -> None:
     threading.Thread(target=take, daemon=True).start()
     (folder / "first.conf").write_text(
         "multiplex_file = multiplex.conf\neti_file = first.eti\nstatus_file = first.json\n"
-        "input.1 = zmq:127.0.0.1:9311\ninput.2 = zmq:127.0.0.1:9312\ninput.3 = tcp:127.0.0.1:9313\n"
-        "zmq_enabled = on\ndestination.1.enabled = on\ndestination.2.enabled = on\n"
+        "input.1 = zmq:127.0.0.1:9311\ninput.2 = zmq:127.0.0.1:9312\ninput.3 = tcp:127.0.0.1:9313\ninput.4 = udp:127.0.0.1:9314\n"
+        "zmq_enabled = on\nreorder_window = 4\ndestination.1.enabled = on\ndestination.2.enabled = on\n"
         "destination.1 = udp:127.0.0.1:9320 pft fec=2\n"
         f"destination.2 = tcp:127.0.0.1:{server.getsockname()[1]}\nprebuffer_frames = 10\n", encoding="utf-8")
     (folder / "second.conf").write_text(
@@ -108,7 +113,8 @@ def main() -> None:
     encoders = []
     time.sleep(1)
     for bitrate, extra in (("96", ["-o", "tcp://127.0.0.1:9311"]), ("128", ["--dab", "-o", "tcp://127.0.0.1:9312"]),
-                           ("64", ["-e", "tcp://127.0.0.1:9313"])):
+                           ("64", ["-e", "tcp://127.0.0.1:9313"]),
+                           ("48", ["-e", "udp://127.0.0.1:9314", "--fec=2", "-T", "2000", "--identifier=e2e"])):
         encoder = subprocess.Popen([options.encoder, "-i", "-", "-f", "raw", "-b", bitrate, "-r", "48000", "-c", "2", *extra],
                                    stdin=subprocess.PIPE)
         encoders.append(encoder)
@@ -134,10 +140,17 @@ def main() -> None:
             fail(f"input of sub-channel {item['subchannel']}: {item}")
     if first["inputs"][0].get("level_left", 0) < 1000:
         fail(f"no audio level from the ZeroMQ encoder: {first['inputs'][0]}")
+    udp = first["inputs"][3]
+    if udp.get("level_left", 0) < 1000 or "ODR-AudioEnc" not in udp.get("encoder", ""):
+        fail(f"no audio level or name in the EDI of the encoder: {udp}")
+    if not -5000 < udp.get("timestamp_ahead_ms", 10 ** 9) < 5000 or udp.get("pft_lost_packets", 1) > 2:
+        fail(f"time stamp or fragments of the EDI over UDP: {udp}")
+    print(f"EDI over UDP with FEC: {udp['packets']} packets, {udp['encoder']}, time stamp {udp['timestamp_ahead_ms']} ms "
+          f"ahead, {udp.get('pft_recovered_fragments')} fragments recovered")
     if second["inputs"][0]["state"] != "ok" or second["inputs"][0]["rejected"]:
         fail(f"the second multiplexer: {second['inputs'][0]}")
 
-    for name, idents in (("first.eti", (1, 3)), ("second.eti", (1,))):
+    for name, idents in (("first.eti", (1, 3, 4)), ("second.eti", (1,))):
         data = (folder / name).read_bytes()
         eti = data[-int(5 / 0.024) * ETI_BYTES:]
         for ident in idents:

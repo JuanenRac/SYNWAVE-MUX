@@ -37,7 +37,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends build-essential automake autoconf libtool pkg-config libfaad-dev \
-            odr-dabmux odr-dabmod
+            odr-dabmux odr-dabmod python3-numpy
           git clone --quiet https://github.com/Opendigitalradio/etisnoop.git "$RUNNER_TEMP/etisnoop"
           cd "$RUNNER_TEMP/etisnoop"
           git checkout --quiet 8a5763bbc35cce7de698cfeac13ef3e2d9f63ae2
@@ -45,8 +45,20 @@ jobs:
           cmake -S "$GITHUB_WORKSPACE" -B "$RUNNER_TEMP/mux" -DCMAKE_BUILD_TYPE=Release
           cmake --build "$RUNNER_TEMP/mux" --target synwave-muxd
 
+      - name: Record what ODR-DabMux sends
+        run: python3 tests/capture_inputs.py --out "$RUNNER_TEMP/captures" --odr-dabmux odr-dabmux
+
+      - name: Keep the recording
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: captures-mux
+          path: ${{ runner.temp }}/captures
+          retention-days: 3
+
       - name: Exchange
         run: |
+          # The bulletin of TAI-UTC is put in the cache beforehand, so that no program depends on a download.
+          python3 tests/tai_bulletin.py /var/tmp/odr-leap-seconds.cache /var/tmp/odr-dabmux-leap-seconds.cache
           python3 tests/interop_odr.py --muxd "$RUNNER_TEMP/mux/synwave-muxd" --etisnoop "$RUNNER_TEMP/etisnoop/etisnoop"
 
   encoder:
@@ -71,7 +83,18 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work debian:trixie bash -c '
             set -e
             sh tools/install_stations.sh --no-service
+            # The bulletin of TAI-UTC is put in the caches beforehand, so that no program depends on a download.
+            python3 -B tests/tai_bulletin.py /var/tmp/odr-leap-seconds.cache /var/tmp/odr-dabmux-leap-seconds.cache
             cmake -S . -B /tmp/mux -DCMAKE_BUILD_TYPE=Release
             cmake --build /tmp/mux --target synwave-muxd
+            python3 -B tests/capture_inputs.py --out captures --encoder odr-audioenc
             python3 -B tests/e2e_encoders.py --muxd /tmp/mux/synwave-muxd --tools interop-deps/tools/src
           '
+
+      - name: Keep the recordings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: captures-encoder
+          path: captures
+          retention-days: 3
