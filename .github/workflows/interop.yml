@@ -37,7 +37,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: JuanenRac/SYNWAVE-RF
-          ref: 8766b177398877dea2a9a7fe246b71ce66ce7f85
+          ref: bc9bb6f08d745fe4ff3aeb1cad740e559df175cd
           path: interop-deps/rf
           persist-credentials: false
 
