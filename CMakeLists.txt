@@ -58,6 +58,11 @@ if(WIN32)
   target_link_libraries(test_edi_out PRIVATE ws2_32)
 endif()
 
+synwave_test(test_net_inputs)
+if(WIN32)
+  target_link_libraries(test_net_inputs PRIVATE ws2_32)
+endif()
+
 # The service (tools/synwave_muxd.cpp) and its tests.
 add_executable(synwave-muxd tools/synwave_muxd.cpp)
 target_include_directories(synwave-muxd PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")

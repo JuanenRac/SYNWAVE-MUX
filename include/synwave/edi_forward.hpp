@@ -68,10 +68,23 @@ inline bool endpoint(std::string_view text, Endpoint& out) {
     return true;
 }
 
+// An input: also "[IPv6]:port" and, for datagrams, a multicast group to join (see udp::Address).
+inline bool input_endpoint(std::string_view text, Endpoint& out, bool datagrams) {
+    Endpoint found;
+    udp::Address address;
+    if (!udp::split_endpoint(text, found.address, found.port) || found.port == 0 ||
+        !udp::resolve(found.address, found.port, address) || (address.multicast && !datagrams)) {
+        return false;
+    }
+    out = std::move(found);
+    return true;
+}
+
 // True when what is sent to `to` would arrive at what listens on `on` of this computer.
 inline bool returns(const Endpoint& to, const Endpoint& on) {
+    const std::string heard = udp::bare_address(on.address);
     return on.port != 0 && to.port == on.port &&
-           (to.address == on.address || (on.address == "0.0.0.0" && to.address.rfind("127.", 0) == 0));
+           (to.address == heard || (heard == "0.0.0.0" && to.address.rfind("127.", 0) == 0));
 }
 
 }  // namespace detail
@@ -106,18 +119,18 @@ inline std::string parse_forward_config(std::string_view text, ForwardConfig& co
         } else if (key == "input") {
             if (value.rfind("udp:", 0) == 0) {
                 c.input = InputKind::Udp;
-                ok = detail::endpoint(view.substr(4), c.source);
+                ok = detail::input_endpoint(view.substr(4), c.source, value.front() == 'u');
             } else if (value.rfind("tcp:", 0) == 0) {
                 c.input = InputKind::TcpConnect;
-                ok = detail::endpoint(view.substr(4), c.source);
+                ok = detail::input_endpoint(view.substr(4), c.source, value.front() == 'u');
             } else if (value.rfind("tcp-listen:", 0) == 0) {
                 c.input = InputKind::TcpListen;
-                ok = detail::endpoint(view.substr(11), c.source);
+                ok = detail::input_endpoint(view.substr(11), c.source, false);
             } else {
                 ok = false;
             }
         } else if (key == "input2") {
-            ok = value.rfind("udp:", 0) == 0 && detail::endpoint(view.substr(4), c.second_source);
+            ok = value.rfind("udp:", 0) == 0 && detail::input_endpoint(view.substr(4), c.second_source, true);
         } else if (key == "redundancy_window") {
             ok = synwave::mux::detail::to_unsigned(view, 10, whole) && whole <= 64;
             c.redundancy_window = static_cast<std::uint32_t>(whole);

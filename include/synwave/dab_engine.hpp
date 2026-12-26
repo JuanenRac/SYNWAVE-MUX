@@ -44,6 +44,7 @@ constexpr std::int64_t kMaxHeld = 600;         // frames; more, or an older one,
 constexpr std::int64_t kArrivingMs = 100;      // the source is delivering now
 constexpr std::uint8_t kSubstituteByte = 0x55;  // a DAB+ fire code and a DAB audio header both fail on it
 constexpr std::int64_t kUnix2000Ms = 946684800000;
+constexpr std::int64_t kAnnouncedMs = 2000;  // after the last FIG 0/0 that announces a change, another table is still taken
 
 struct Config {
     forward::InputKind input = forward::InputKind::None;  // Udp or TcpConnect
@@ -52,6 +53,8 @@ struct Config {
     std::uint32_t redundancy_window = 8;
     std::string reserve_eti_file;  // the emergency file; empty for none
     std::uint32_t ensemble = 0;    // 0 to 4
+    std::uint32_t transmission_mode = 1;  // of the ensemble the equipment is authorised for, 1 to 4
+    bool reconfiguration = false;         // follow a multiplex reconfiguration that the source announces
     std::uint32_t buffer_frames = 20;
     std::uint32_t file_after_ms = 2000;     // without input for this long the file plays
     std::uint32_t return_after_ms = 30000;  // the input must be good for this long before it is used again
@@ -100,21 +103,25 @@ inline std::string parse_config(std::string_view text, Config& config) {
         } else if (key == "input") {
             if (value.rfind("udp:", 0) == 0) {
                 c.input = forward::InputKind::Udp;
-                ok = forward::detail::endpoint(view.substr(4), c.source);
+                ok = forward::detail::input_endpoint(view.substr(4), c.source, value.front() == 'u');
             } else if (value.rfind("tcp:", 0) == 0) {
                 c.input = forward::InputKind::TcpConnect;
-                ok = forward::detail::endpoint(view.substr(4), c.source);
+                ok = forward::detail::input_endpoint(view.substr(4), c.source, value.front() == 'u');
             } else {
                 ok = false;
             }
         } else if (key == "input2") {
-            ok = value.rfind("udp:", 0) == 0 && forward::detail::endpoint(view.substr(4), c.second_source);
+            ok = value.rfind("udp:", 0) == 0 && forward::detail::input_endpoint(view.substr(4), c.second_source, true);
         } else if (key == "redundancy_window") {
             count(c.redundancy_window, 0, 64);
         } else if (key == "reserve_eti_file") {
             c.reserve_eti_file = value;
         } else if (key == "ensemble") {
             count(c.ensemble, 0, 4);
+        } else if (key == "transmission_mode") {
+            count(c.transmission_mode, 1, 4);
+        } else if (key == "reconfiguration") {
+            ok = synwave::mux::detail::to_bool(view, c.reconfiguration);
         } else if (key == "buffer_frames") {
             count(c.buffer_frames, 8, 400);
         } else if (key == "file_after_ms") {
@@ -215,10 +222,11 @@ struct FicHead {
     bool has_count = false;
     unsigned eid = 0;
     unsigned cif_count = 0;
+    bool changing = false;  // FIG 0/0 announces a multiplex reconfiguration
 };
 
 inline std::optional<FicHead> read_fic(const Bytes& fic) {
-    if (fic.size() != dabarea::kFicBytes) {
+    if (fic.size() != dabarea::fic_bytes(1) && fic.size() != dabarea::fic_bytes(3)) {
         return std::nullopt;
     }
     for (std::size_t at = 0; at < fic.size(); at += fic::kFibBytes) {
@@ -229,14 +237,22 @@ inline std::optional<FicHead> read_fic(const Bytes& fic) {
     if ((fic[0] >> 5) != 0 || (fic[0] & 0x1FU) < 5 || (fic[1] & 0x1FU) != 0) {
         return FicHead{};
     }
-    return FicHead{true, edi::detail_edi::be16(fic.data() + 2), (fic[4] & 0x1FU) * 250U + fic[5]};
+    return FicHead{true, edi::detail_edi::be16(fic.data() + 2), (fic[4] & 0x1FU) * 250U + fic[5],
+                   (fic[4] & 0xC0U) != 0 && (fic[0] & 0x1FU) >= 6};
 }
 
-// Writes another count into FIG 0/0 and makes the CRC of its FIB anew. False when the FIC has no FIG 0/0.
-inline bool set_fic_count(Bytes& fic, unsigned cif_count) {
+// Writes another count into FIG 0/0 and makes the CRC of its FIB anew. The "occurrence change" of an announced
+// reconfiguration moves with it: by as much as `cif_count` differs from `source_count`, the count of the frame at the
+// source (the one FIG 0/0 had, unless written). False when the FIC has no FIG 0/0.
+inline bool set_fic_count(Bytes& fic, unsigned cif_count, std::optional<unsigned> source_count = std::nullopt) {
     const std::optional<FicHead> head = read_fic(fic);
     if (!head || !head->has_count) {
         return false;
+    }
+    if (head->changing) {
+        const unsigned from = source_count ? *source_count : head->cif_count;
+        const unsigned shift = (cif_count + edi::kFrameCountModulus - from % edi::kFrameCountModulus) % 250U;
+        fic[6] = static_cast<std::uint8_t>((fic[6] + shift) % 250U);
     }
     fic[4] = static_cast<std::uint8_t>((fic[4] & 0xE0U) | ((cif_count / 250U) % 20U));
     fic[5] = static_cast<std::uint8_t>(cif_count % 250U);
@@ -307,7 +323,8 @@ public:
             const Bytes one(eti.begin() + static_cast<std::ptrdiff_t>(at),
                             eti.begin() + static_cast<std::ptrdiff_t>(at + dab::kEtiBytes));
             Source source;
-            if (!dab::read_eti_ni(one, frame) || !make_source(std::move(frame), source)) {
+            if (!dab::read_eti_ni(one, frame) || frame.mode_id != dab::mid_of(config_.transmission_mode) ||
+                !make_source(std::move(frame), source)) {
                 return "frame " + std::to_string(at / dab::kEtiBytes) + " of the file is not usable";
             }
             const auto first = std::find_if(frames.begin(), frames.end(), [](const Source& f) { return f.has_eid; });
@@ -340,6 +357,7 @@ public:
         edi::EdiConfig reader;
         reader.allow_unknown_tags = true;
         reader.max_payload_bytes = 65535;
+        reader.fic_bytes = static_cast<std::uint32_t>(dabarea::fic_bytes(config_.transmission_mode));
         edi::ReadResult result = edi::read_frame(reader, data);
         if (!result.ok() || !result.frame.has_deti || result.frame.stat != 0xFF) {
             ++stats_.rejected;
@@ -362,11 +380,23 @@ public:
             frame.tsta = edi::detail_edi::be32(in.timestamp.data() + 4) & 0xFFFFFFU;
         }
         Source source;
-        if (frame.mode_id != dab::kModeOne || !make_source(std::move(frame), source) ||
-            (authorised_ && (source.table != table_ || (source.has_eid && source.eid != eid_))) ||
-            (!authorised_ && !source.has_eid)) {
+        if (frame.mode_id != dab::mid_of(config_.transmission_mode) || !make_source(std::move(frame), source) ||
+            (authorised_ && source.has_eid && source.eid != eid_) || (!authorised_ && !source.has_eid)) {
             ++stats_.rejected;
             return;
+        }
+        if (authorised_ && config_.reconfiguration && source.changing) {
+            announced_ms_ = now_ms;
+        }
+        if (authorised_ && source.table != table_) {
+            if (!announced(now_ms)) {
+                ++stats_.rejected;
+                return;
+            }
+            // the newest frame says which organisation is the authorised one from now on
+            if (!highest_ || unwrapped(source.frame.count) > *highest_) {
+                table_ = source.table;
+            }
         }
         if (!authorised_) {  // the first good frame with an identifier says which ensemble this is
             authorised_ = true;
@@ -413,6 +443,13 @@ private:
         unsigned eid = 0;
         bool has_eid = false;  // the FIC carries FIG 0/0
         std::optional<std::int64_t> stamp;
+        bool changing = false;  // its FIC announces a reconfiguration
+    };
+
+    // Capacity units that a sub-channel which shrank or left keeps while the time interleaving empties them.
+    struct Held {
+        dabarea::SubEntry entry;
+        unsigned left = 0;  // frames still to give out
     };
 
     static link::ReceiverConfig receiver_config(const Config& config) {
@@ -434,18 +471,26 @@ private:
         out.table = *table;
         out.eid = head->eid;
         out.has_eid = head->has_count;
+        out.changing = head->changing;
         return true;
+    }
+
+    bool announced(std::int64_t now_ms) const { return announced_ms_ && now_ms - *announced_ms_ < kAnnouncedMs; }
+
+    // The count of a frame, which goes round every 5000 frames, as a number that goes on: near the newest one taken.
+    std::int64_t unwrapped(unsigned count) const {
+        const std::int64_t modulus = edi::kFrameCountModulus;
+        const std::int64_t index = static_cast<std::int64_t>(count);
+        if (!highest_) {
+            return index + modulus * 1000;
+        }
+        return *highest_ + ((index - *highest_ % modulus + modulus + modulus / 2) % modulus) - modulus / 2;
     }
 
     // Gives the frame its place by its count, which goes round every 5000 frames.
     void keep(Source&& source, std::int64_t now_ms) {
         const std::int64_t modulus = edi::kFrameCountModulus;
-        std::int64_t index = static_cast<std::int64_t>(source.frame.count);
-        if (highest_) {
-            index = *highest_ + ((index - *highest_ % modulus + modulus + modulus / 2) % modulus) - modulus / 2;
-        } else {
-            index += modulus * 1000;
-        }
+        std::int64_t index = unwrapped(source.frame.count);
         if (highest_ && (index - *highest_ > kMaxHeld || *highest_ - index > kMaxHeld)) {
             restart();
             index = static_cast<std::int64_t>(source.frame.count) + modulus * 1000;
@@ -486,6 +531,7 @@ private:
         repeat_.clear();
         releaser_.reset();
         late_run_ = 0;
+        held_.clear();
         ++stats_.restarts;
     }
 
@@ -533,16 +579,17 @@ private:
         const std::int64_t level = *highest_ - *next_ + 1;
         const std::int64_t wanted = config_.buffer_frames;
         const bool arriving = quiet < kArrivingMs;
+        const bool steady = arriving && !announced(now_ms);  // the counts stay as they are while a change is made
         // Drift is slow: the average level says it, so that a burst of losses or a late datagram is not taken for it.
         if (arriving) {
             average_level_ += (static_cast<double>(level) - average_level_) * kLevelWeight;
         }
-        if (arriving && average_level_ > static_cast<double>(wanted + kDriftMargin)) {  // the source is faster than we are
+        if (steady && average_level_ > static_cast<double>(wanted + kDriftMargin)) {  // the source is faster than we are
             average_level_ -= static_cast<double>(kDriftStep);
             *next_ += kDriftStep;
             stats_.dropped += static_cast<std::size_t>(kDriftStep);
             buffer_.erase(buffer_.begin(), buffer_.lower_bound(*next_));
-        } else if (arriving && average_level_ < static_cast<double>(wanted - kDriftMargin) &&
+        } else if (steady && average_level_ < static_cast<double>(wanted - kDriftMargin) &&
                    recent_.size() == static_cast<std::size_t>(kDriftStep) && now_ms - repeated_ms_ >= 1000) {  // or slower
             average_level_ += static_cast<double>(kDriftStep);
             repeat_ = recent_;
@@ -604,9 +651,15 @@ private:
         return false;
     }
 
-    // The same sub-channels as the last good frame, its FIC of the same place in the group of four, and data of 0x55.
+    // The sub-channels of the newest frame given out, the FIC last seen for the same place in the group of four, and data
+    // of 0x55.
     Source substitute(std::int64_t index) const {
         Source source = last_good_[static_cast<std::size_t>(index % 4)];
+        source.frame.count = static_cast<unsigned>(index % edi::kFrameCountModulus);
+        if (newest_) {
+            source.frame.streams = newest_->frame.streams;
+            source.table = newest_->table;
+        }
         for (dab::Stream& s : source.frame.streams) {
             std::fill(s.data.begin(), s.data.end(), kSubstituteByte);
         }
@@ -614,7 +667,53 @@ private:
         return source;
     }
 
+    // A change of the organisation between two frames given out: a new generation, and the sub-channels that lost capacity
+    // units keep them for dab::Multiplexer::kAdvanceCifs frames (EN 300 401 clause 6.5).
+    void follow(const Source& source) {
+        if (newest_ && newest_->table != source.table) {
+            ++generation_;
+            recent_.clear();  // a repeat never goes back to the old organisation
+            repeat_.clear();
+            for (const dabarea::SubEntry& was : newest_->table) {
+                const auto now = std::find_if(source.table.begin(), source.table.end(),
+                                              [&was](const dabarea::SubEntry& s) { return s.id == was.id; });
+                if (now == source.table.end() || (now->start_cu == was.start_cu && now->size_cu < was.size_cu)) {
+                    dabarea::SubEntry kept = was;
+                    kept.length = 0;
+                    held_[was.id] = {kept, dab::Multiplexer::kAdvanceCifs};
+                }
+            }
+        }
+        newest_ = source;
+    }
+
+    // The table for the FPGA: that of the frame, with what is still held. Units the new organisation has taken are not.
+    std::vector<dabarea::SubEntry> with_held(std::vector<dabarea::SubEntry> table) {
+        for (auto it = held_.begin(); it != held_.end();) {
+            const dabarea::SubEntry& kept = it->second.entry;
+            const unsigned end = kept.start_cu + kept.size_cu;
+            bool free = true;
+            dabarea::SubEntry* own = nullptr;
+            for (dabarea::SubEntry& s : table) {
+                if (s.id == kept.id) {
+                    own = &s;
+                } else if (s.start_cu < end && kept.start_cu < s.start_cu + s.size_cu) {
+                    free = false;
+                }
+            }
+            if (free && own == nullptr) {
+                table.push_back(kept);
+            } else if (free && own->start_cu == kept.start_cu) {
+                own->size_cu = std::max(own->size_cu, kept.size_cu);
+            }
+            it = --it->second.left == 0 || !free ? held_.erase(it) : std::next(it);
+        }
+        std::sort(table.begin(), table.end(), [](const auto& a, const auto& b) { return a.start_cu < b.start_cu; });
+        return table;
+    }
+
     void deliver(const Source& source, bool substituted, std::int64_t now_ms, std::vector<Delivered>& out) {
+        follow(source);
         Delivered d;
         d.edi = source.frame;
         std::uint64_t emit = 0;
@@ -629,7 +728,7 @@ private:
             if (source.frame.count % 4 != output_count_ % 4 && !place.table.empty() && place.frame.count % 4 == output_count_ % 4) {
                 d.edi.fic = place.frame.fic;
             }
-            set_fic_count(d.edi.fic, output_count_);
+            set_fic_count(d.edi.fic, output_count_, source.frame.count);
             const std::uint64_t now_units = static_cast<std::uint64_t>(now_ms - kUnix2000Ms) * 6144U;
             if (stats_.delivered == 0 || emit_units_ < now_units || emit_units_ > now_units + 6144000U) {
                 emit_units_ = now_units + dabarea::kUnitsPerFrame;
@@ -640,9 +739,11 @@ private:
         d.edi.frame_phase = d.edi.count % 8;
         d.logical.ensemble = config_.ensemble;
         d.logical.cif_count = d.edi.count;
+        d.logical.mode = config_.transmission_mode;
+        d.logical.generation = generation_;
         d.logical.flags = substituted ? dabarea::kSubstitute : 0U;
         d.logical.emit_time = emit;
-        d.logical.table = source.table;
+        d.logical.table = with_held(source.table);
         d.logical.fic = d.edi.fic;
         for (const dab::Stream& s : d.edi.streams) {
             d.logical.payload.insert(d.logical.payload.end(), s.data.begin(), s.data.end());
@@ -707,13 +808,16 @@ private:
             } else if (state_ == State::Network) {
                 ++last_index_;
                 Source missing = substitute(last_index_);
-                missing.frame.count = static_cast<unsigned>(last_index_ % edi::kFrameCountModulus);
-                set_fic_count(missing.frame.fic, missing.frame.count);
+                set_fic_count(missing.frame.fic, missing.frame.count, missing.frame.count);  // nothing moves here
                 deliver(missing, true, now_ms, out);
             }
         }
     }
 
+    std::optional<std::int64_t> announced_ms_;  // the last FIG 0/0 that announced a reconfiguration
+    std::optional<Source> newest_;              // the last frame given out
+    std::map<unsigned, Held> held_;             // by sub-channel
+    std::uint32_t generation_ = 1;
     Config config_;
     link::Receiver receiver_;
     Stats stats_;

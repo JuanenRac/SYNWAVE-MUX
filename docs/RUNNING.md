@@ -29,6 +29,14 @@ With `zmq_enabled = on` (off by default), `input.N = zmq:ADDRESS:PORT` listens f
 
 `tests/e2e_encoders.py` runs the real ODR-AudioEnc of Debian over ZeroMQ (DAB+ and DAB) and over EDI (TCP, and UDP with FEC and time stamps); the workflow `Interop` runs it in Debian trixie. `tests/test_captures.cpp` replays, on every build, what that encoder and ODR-DabMux sent in such a run (`tests/data/captures`, recorded by `tests/capture_inputs.py`; the sound is made by the script). Other encoders have not been tried.
 
+## IPv6 and multicast inputs
+
+Every address an input reads from (`input.N`, `input2.N` and `packet.N.ADDRESS` of `synwave-muxd`; `input` and `input2` of `synwave-ediforward` and of `synwave-signal-dab`) may be IPv4 or IPv6, numeric. An IPv6 address is written in brackets: `udp:[::1]:12000`, `tcp:[2001:db8::1]:9100`. An IPv6 input takes IPv6 only.
+
+A UDP input on a multicast address joins the group: `udp:239.1.2.3:12000`, `udp:[ff15::1]:12000`. The system chooses the interface unless it is written: `udp:239.1.2.3@192.168.1.5:12000` (the address of the interface) and `udp:[ff15::1%eth0]:12000` (its name or number; only a number on Windows). Nothing is joined unless such an address is written. Source-specific multicast is not supported, and anyone who can send to the group reaches the input: use a network you trust. Outputs and listening addresses other than these inputs (`udp_address`, `tcp:` destinations, `edi_tcp_listen`, `control_listen`) stay IPv4.
+
+The tests read IPv6 and IPv4 multicast over the loopback interface; no IPv6 multicast has been exchanged, and no network switch or router has been in the way.
+
 ## More destinations
 
 `destination.1` to `destination.16` send the same AF packets (same sequence numbers) to more places, each on its own. A destination is off until `destination.N.enabled = on`, so it can be kept in the file and switched off:
@@ -61,7 +69,7 @@ A change of the organisation (sub-channels, services, components) is refused unl
 
 ## Transmission modes
 
-`mode = 1` to `4` in `[ensemble]` (1 when not written). Mode III has 128 bytes of FIC in each frame. Modes II to IV were removed from the later editions of EN 300 401 and are here for equipment that still asks for them. The I/Q model (`iq_file`) makes all four; the DAB signal engine is of mode I only. In the workflow `Interop` the I/Q of the four modes is compared symbol by symbol with what ODR-DabMod makes from the ETI of the same run (correlation of 0.99 or more).
+`mode = 1` to `4` in `[ensemble]` (1 when not written). Mode III has 128 bytes of FIC in each frame. Modes II to IV were removed from the later editions of EN 300 401 and are here for equipment that still asks for them. The I/Q model (`iq_file`) makes all four, and the DAB signal engine takes the one written in its `transmission_mode`. In the workflow `Interop` the I/Q of the four modes is compared symbol by symbol with what ODR-DabMod makes from the ETI of the same run (correlation of 0.99 or more).
 
 ## Packet mode data
 
@@ -102,14 +110,15 @@ The framing follows the public specifications ETSI TS 102 821 (DCP: AF and PFT l
 |---|---|
 | AF packets: header, sequence number, CRC, TAG packet | implemented, output and input |
 | Fragments of several packets sent mixed (`spread=`), reordering on input (`reorder_window`) | implemented, between programs of this project |
-| TAG items `*ptr`, `deti` (FIC, time stamp), `est<n>` | implemented; mode I on output |
+| TAG items `*ptr`, `deti` (FIC, time stamp), `est<n>` | implemented; modes I to IV |
 | TAG items `info`, `nasc`, `frpd`, `*dmy` | accepted and ignored on input, not sent |
 | PFT fragments with header CRC and optional source and destination addresses | implemented |
 | Reed-Solomon RS(255,207) protection and interleaving | implemented; settings for up to 5 lost fragments of a packet |
 | Two-path merging | a method of this project, not part of those specifications |
 | Several destinations (`destination.N`), each with its own PFT and FEC; multicast destinations | implemented |
 | Exchange with the programs of Opendigitalradio | ODR-DabMux to `synwave-muxd` and `synwave-muxd` to ODR-DabMod over UDP with PFT, Reed-Solomon and lost fragments, on one computer (`tests/interop_odr.py`); ODR-AudioEnc over EDI (TCP, UDP with PFT and FEC, time stamps) and ZeroMQ (`tests/e2e_encoders.py`), and recordings of both programs replayed (`tests/test_captures.cpp`) |
-| TCF files of the TAG items (without AF), joining a multicast group on input, IPv6, retransmission requests | not implemented |
+| IPv6 and multicast groups on input | implemented (see "IPv6 and multicast inputs") |
+| TCF files of the TAG items (without AF), IPv6 output, source-specific multicast, retransmission requests | not implemented |
 | Security or authentication of the stream | not implemented; use it on a network you trust |
 
 ## Forwarding an EDI stream
@@ -352,7 +361,7 @@ build/synwave-signal-dab --config docs/examples/signal_dab.conf --check
 build/synwave-signal-dab --config docs/examples/signal_dab.conf
 ```
 
-The input is UDP (AF packets or PFT fragments, with an optional second path) or a TCP server such as `edi_tcp_listen` of `synwave-muxd`. The first good frame says which ensemble this is; another one, and damaged packets, are refused. These rules are a method of this project:
+The input is UDP (AF packets or PFT fragments, with an optional second path) or a TCP server such as `edi_tcp_listen` of `synwave-muxd`. `transmission_mode` (1 to 4; 1 when not written) is the mode of the ensemble the equipment takes; frames of another mode are refused. The first good frame says which ensemble this is; another one, and damaged packets, are refused. These rules are a method of this project:
 
 | Case | What the engine does |
 |---|---|
@@ -362,8 +371,10 @@ The input is UDP (AF packets or PFT fragments, with an optional second path) or 
 | Drift of the source | With the average level (about 1.5 s) 10 frames above or below the wanted one, five are left out or repeated; a burst of losses is not taken for drift |
 | Input lost | After `file_after_ms` the emergency ETI file, if one of the same ensemble is set; back after `return_after_ms` of good input. Without a file the frames end after `off_after_ms` |
 
+**Multiplex reconfiguration:** with `reconfiguration = on` (off by default) the engine follows a change of the organisation that the source announces in FIG 0/0 (EN 300 401 clause 6.5). Another organisation is taken only while such a change is announced, or up to 2 s after the last announcement; otherwise it is refused like another ensemble, and so it always is with the switch off. A sub-channel that shrinks or leaves changes 15 CIFs before the rest, and for those 15 frames the table of the logical frame still gives it its old capacity units, with length 0 when it has left, so that the time interleaver of the modulator can be emptied. The generation number of the logical frame goes up at each change. While a change is under way no frame is left out or repeated for drift, and the announced CIF count is moved with the engine's own count. An emergency file of the old organisation is no longer played. If every announcement is lost on the way, the new organisation is refused: restart the engine. Tried with `synwave-muxd`'s own multiplexer only; no other multiplexer, FPGA or receiver has taken part.
+
 **Single frequency network:** with `sfn_enabled = on` each frame is held until its time stamp plus `sfn_delay_ms` and leaves `sfn_lead_ms` before that instant; nothing is rewritten, a missing instant gets a substitute, and without `time_reference = simulated` nothing is delivered. There is no real 1 PPS or time reference: the clock of the computer stands for it.
 
-The delivered frames can be sent on as EDI (`udp_*`, `pft_*`, off by default) and written to a file (`output_file`: 32 bytes of header `SWDB`, then each queue item with its logical frame). The logical frame is a header of 32 bytes, a table of 8 bytes for each sub-channel, 96 bytes of FIC, the data and a CRC-32C (`include/synwave/dab_area.hpp`). The area has 4 slots of 8192 bytes.
+The delivered frames can be sent on as EDI (`udp_*`, `pft_*`, off by default) and written to a file (`output_file`: 32 bytes of header `SWDB`, then each queue item with its logical frame). The logical frame is a header of 32 bytes, a table of 8 bytes for each sub-channel, 96 bytes of FIC (128 in mode III), the data and a CRC-32C; modes II to IV are named in the flags of the header (`include/synwave/dab_area.hpp`). The area has 4 slots of 8192 bytes.
 
 `tests/test_signal_dab.cpp` runs the engine on a virtual clock with losses; `tests/e2e_signal_dab.py` runs `synwave-muxd`, a relay that drops datagrams and the engine over the loopback address, once alone and once as two sites of a network with different losses. Not done: ETI over the network as input, selection among several sources, FIG 0/10 rewriting, a control socket, and any check with a receiver.

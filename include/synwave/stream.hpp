@@ -48,34 +48,74 @@ inline bool would_block() {
 #endif
 }
 
-// A bound, non-blocking socket. `type` is SOCK_STREAM or SOCK_DGRAM; `port` gets the port in use.
+// A bound, non-blocking socket, IPv4 or IPv6. `type` is SOCK_STREAM or SOCK_DGRAM; `port` gets the port in use. A datagram
+// socket on a multicast address joins the group, and several programs of the computer may then listen to it.
 inline udp::Handle bound(int type, const std::string& address, std::uint32_t wanted, std::uint32_t& port) {
-    sockaddr_in local{};
-    if (!udp::detail::endpoint(address, wanted, local)) {
+    udp::Address local;
+    if (!udp::resolve(address, wanted, local) || (local.multicast && type != SOCK_DGRAM)) {
         return udp::kNone;
     }
     const udp::Handle first = udp::detail::open_socket();  // also starts the sockets of Windows
     if (first == udp::kNone) {
         return udp::kNone;
     }
-    udp::Handle handle = first;
-    if (type == SOCK_STREAM) {
-        udp::detail::close_socket(first);
-        handle = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (handle == udp::kNone) {
-            return udp::kNone;
-        }
-        const int on = 1;
-        setsockopt(handle, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&on), sizeof(on));
+    udp::detail::close_socket(first);
+    const udp::Handle handle = socket(local.family(), type, type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP);
+    if (handle == udp::kNone) {
+        return udp::kNone;
     }
-    socklen_t length = sizeof(local);
-    if (bind(handle, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) != 0 ||
-        (type == SOCK_STREAM && listen(handle, 8) != 0) || !non_blocking(handle) ||
-        getsockname(handle, reinterpret_cast<sockaddr*>(&local), &length) != 0) {
+    const auto option = [handle](int level, int name, const void* value, std::size_t size) {
+        return setsockopt(handle, level, name, static_cast<const char*>(value), static_cast<socklen_t>(size)) == 0;
+    };
+    const int on = 1;
+    if (type == SOCK_STREAM || local.multicast) {
+        option(SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    }
+    if (local.family() == AF_INET6 && !option(IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof(on))) {
         udp::detail::close_socket(handle);
         return udp::kNone;
     }
-    port = ntohs(local.sin_port);
+    udp::Address at = local;
+#ifdef _WIN32
+    if (local.multicast) {  // Windows does not bind to a group: any address, and only what was joined arrives
+        if (local.family() == AF_INET) {
+            reinterpret_cast<sockaddr_in*>(&at.store)->sin_addr = in_addr{};
+        } else {
+            reinterpret_cast<sockaddr_in6*>(&at.store)->sin6_addr = in6_addr{};
+        }
+    }
+#endif
+    sockaddr_storage name{};
+    socklen_t length = sizeof(name);
+    if (bind(handle, at.get(), at.length) != 0 || (type == SOCK_STREAM && listen(handle, 8) != 0) || !non_blocking(handle) ||
+        getsockname(handle, reinterpret_cast<sockaddr*>(&name), &length) != 0) {
+        udp::detail::close_socket(handle);
+        return udp::kNone;
+    }
+    if (local.multicast) {
+        bool joined = false;
+        if (local.family() == AF_INET) {
+            ip_mreq group{};
+            group.imr_multiaddr = reinterpret_cast<const sockaddr_in*>(&local.store)->sin_addr;
+            group.imr_interface = local.interface4;
+            joined = option(IPPROTO_IP, IP_ADD_MEMBERSHIP, &group, sizeof(group));
+        } else {
+            ipv6_mreq group{};
+            group.ipv6mr_multiaddr = reinterpret_cast<const sockaddr_in6*>(&local.store)->sin6_addr;
+            group.ipv6mr_interface = local.interface6;
+#ifdef _WIN32
+            joined = option(IPPROTO_IPV6, IPV6_ADD_MEMBERSHIP, &group, sizeof(group));
+#else
+            joined = option(IPPROTO_IPV6, IPV6_JOIN_GROUP, &group, sizeof(group));
+#endif
+        }
+        if (!joined) {
+            udp::detail::close_socket(handle);
+            return udp::kNone;
+        }
+    }
+    port = ntohs(name.ss_family == AF_INET6 ? reinterpret_cast<const sockaddr_in6*>(&name)->sin6_port
+                                            : reinterpret_cast<const sockaddr_in*>(&name)->sin_port);
     return handle;
 }
 
@@ -110,10 +150,10 @@ public:
     TcpClient& operator=(const TcpClient&) = delete;
     ~TcpClient() { close(); }
 
-    // False when the address is not an IPv4 address with a port. The connection itself is made by maintain().
+    // False when the address is not a unicast IPv4 or IPv6 address with a port. The connection itself is made by maintain().
     bool open(const std::string& address, std::uint32_t port) {
         close();
-        enabled_ = port != 0 && udp::detail::endpoint(address, port, target_);
+        enabled_ = port != 0 && udp::resolve(address, port, target_) && !target_.multicast;
         return enabled_;
     }
 
@@ -213,7 +253,7 @@ private:
             return;
         }
         udp::detail::close_socket(first);
-        handle_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        handle_ = socket(target_.family(), SOCK_STREAM, IPPROTO_TCP);
         if (handle_ == udp::kNone) {
             return;
         }
@@ -221,7 +261,7 @@ private:
             drop();
             return;
         }
-        if (connect(handle_, reinterpret_cast<const sockaddr*>(&target_), sizeof(target_)) == 0) {
+        if (connect(handle_, target_.get(), target_.length) == 0) {
             connected_ = true;
             ++connections_;
             return;
@@ -246,7 +286,7 @@ private:
     }
 
     udp::Handle handle_ = udp::kNone;
-    sockaddr_in target_{};
+    udp::Address target_;
     Bytes pending_;
     std::int64_t last_try_ms_ = 0;
     std::size_t connections_ = 0;

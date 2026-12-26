@@ -7,7 +7,18 @@ All notable changes to this project are documented here.
 ### Added
 
 - The package build gives one installable package for arm64 and one for amd64 (`tools/make_package.py`), each with its installer; `install_stations.sh --programs FOLDER` sets up the stations from it with no compiler and no download from a repository.
+- UDP, TCP and ZeroMQ inputs of `synwave-muxd`, `synwave-ediforward` and `synwave-signal-dab` take IPv6 addresses (`[::1]:12000`), and UDP inputs join IPv4 and IPv6 multicast groups, on the interface written after the address if any.
+- `synwave-signal-dab`: transmission modes II, III and IV (`transmission_mode`, 1 when not written); the logical frame for the FPGA names the mode in its flags and carries 128 bytes of FIC in mode III.
+- `synwave-signal-dab`: with `reconfiguration = on` (off by default) it follows a multiplex reconfiguration announced by the source, keeping the capacity units of a sub-channel that shrinks or leaves for the 15 CIFs its time interleaving needs.
 - `synwave-signal-fm`: the multiband FM audio processor of SYNWAVE-ENCODER can take the place of the pre-emphasis and ceiling stages (`audio_processor`, off by default), with its station settings and sound in `processor_file` and `preset_file` and its meters in the last line of a run.
+
+### Changed
+
+- CI: CodeQL Action 4.39.7.
+
+### Fixed
+
+- `synwave-signal-dab`: when it writes its own CIF count, the announced CIF of a reconfiguration ("occurrence change" of FIG 0/0) moves with it.
 
 ### Tests
 
