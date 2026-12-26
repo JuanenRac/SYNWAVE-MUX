@@ -8,6 +8,10 @@ All notable changes to this project are documented here.
 
 - `synwave-signal-fm`: the multiband FM audio processor of SYNWAVE-ENCODER can take the place of the pre-emphasis and ceiling stages (`audio_processor`, off by default), with its station settings and sound in `processor_file` and `preset_file` and its meters in the last line of a run.
 
+### Tests
+
+- The host model of the DAB modulator is compared sample by sample with the reference DAB modulator of SYNWAVE, that of SYNWAVE-RF, in the four transmission modes, with the three kinds of protection, a reconfiguration and a lost frame (`tests/test_reference_modulator.cpp`, built with `-DSYNWAVE_DABMOD_REFERENCE=<checkout>`).
+
 ## [0.1.1] - Third party encoders, delivery options, DAB modes and remote orders
 
 ### Added
