@@ -6,6 +6,8 @@ All notable changes to this project are documented here.
 
 - Project manifest: maturity `functional`, shown by the README files and the banner. Tried with automated tests and simulation, not on real hardware.
 
+## [0.1.2] - Signed station package, DAB modes, new inputs and encoder options
+
 ### Added
 
 - UDP multicast inputs can name the one sender to take (source-specific multicast): `udp:232.1.2.3~10.0.0.9:12000`, `udp:[ff35::1~fd00::2]:12000`. Without `~` nothing changes. Tried on the loopback address over IPv4; `docs/SIGNALLING.md` also no longer says that a reconfiguration is never announced.
