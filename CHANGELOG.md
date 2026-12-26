@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+- Project manifest: maturity `functional`, shown by the README files and the banner. Tried with automated tests and simulation, not on real hardware.
+
 ## [0.1.2] - Signed station package, DAB modes, new inputs and encoder options
 
 ### Added
