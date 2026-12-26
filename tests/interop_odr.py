@@ -11,7 +11,9 @@
    takes a sub-channel from it, and the bytes in its ETI are those of the file ODR-DabMux read.
 2. synwave-muxd sends the same way to ODR-DabMod, which has to make I/Q from it. The relay drops one fragment of one
    packet in fifty here: ODR-DabMod 2.6.0 falls behind when every packet has to be repaired, also with ODR-DabMux.
-3. etisnoop reads the ETI of synwave-muxd in the four transmission modes and ODR-DabMod modulates I, II and IV. Its
+3. The I/Q of synwave-muxd in modes I, II and IV is compared, symbol by symbol, with what ODR-DabMod makes from the
+   ETI of the same run. The time synwave-muxd and ODR-DabMux put in MNSC is read back with the same reader.
+4. etisnoop reads the ETI of synwave-muxd in the four transmission modes and ODR-DabMod modulates I, II and IV. Its
    release 2.6.0 expects the wrong length of FIC in mode III (four FIBs a frame there) and ODR-DabMux 4.4.1 cannot
    produce that mode at all, so mode III has no modulator check here.
 
@@ -20,6 +22,7 @@
 from __future__ import annotations
 
 import argparse
+import calendar
 import json
 import os
 import signal
@@ -32,6 +35,7 @@ import time
 from pathlib import Path
 
 ETI_BYTES = 6144
+OPTIONS: argparse.Namespace
 BITRATE = 64
 
 
@@ -198,6 +202,94 @@ def modes(options, folder: Path) -> None:
         print(f"ODR-DabMod modulates mode {mode}: {size} bytes of I/Q")
 
 
+def iq_match(folder: Path, mode: int) -> None:
+    """Our own modulator against ODR-DabMod on the ETI of the same frames: the correlation of each symbol (without its
+    guard interval) after the first transmission frames, where both time interleavers are full."""
+    import numpy  # installed on the runner only
+
+    fft, guard, null, symbols = {1: (2048, 504, 2656, 76), 2: (512, 126, 664, 76), 4: (1024, 252, 1328, 76)}[mode]
+    frame = null + symbols * (fft + guard)
+    (folder / f"iq{mode}.mux.conf").write_text(multiplex(mode), encoding="utf-8")
+    (folder / f"iq{mode}.conf").write_text(
+        f"multiplex_file = iq{mode}.mux.conf\neti_file = iq{mode}.eti\niq_file = ours{mode}.iq\npace = fast\n"
+        "max_frames = 120\ninput.1 = file:audio.raw\n", encoding="utf-8")
+    subprocess.run([OPTIONS.muxd, "--config", str(folder / f"iq{mode}.conf")], check=True, timeout=60)
+    mod = subprocess.run([OPTIONS.odr_dabmod, f"iq{mode}.eti", "-f", f"odr{mode}.iq", "-r", "2048000"], cwd=folder,
+                         capture_output=True, text=True, errors="replace", timeout=120)
+    if mod.returncode:
+        fail(f"ODR-DabMod, mode {mode}: {mod.stderr[-800:]}")
+    ours = numpy.fromfile(folder / f"ours{mode}.iq", dtype=numpy.complex64)
+    theirs = numpy.fromfile(folder / f"odr{mode}.iq", dtype=numpy.complex64)
+    count = min(len(ours), len(theirs)) // frame
+    # Both start at a frame; either may leave out a few at the start, so ours is looked for among its frames.
+    start = (24 // {1: 4, 2: 1, 4: 2}[mode] + 2) * frame
+
+    def symbol(signal, at: int, number: int):
+        first = at + null + number * (fft + guard) + guard
+        return signal[first:first + fft]
+
+    def alike(a, b) -> float:
+        norm = numpy.linalg.norm(a) * numpy.linalg.norm(b)
+        return float(abs(numpy.vdot(a, b)) / norm) if norm else 0.0
+
+    offsets = [k * frame for k in range(-8, 9) if 0 <= start + k * frame and start + (k + 1) * frame <= len(theirs)]
+    offset = max(offsets, key=lambda o: alike(symbol(ours, start, symbols - 1), symbol(theirs, start + o, symbols - 1)))
+    worst = 1.0
+    compared = 0
+    for at in range(start, count * frame - frame + 1, frame):
+        if at + offset + frame > len(theirs):
+            break
+        for number in range(symbols):
+            worst = min(worst, alike(symbol(ours, at, number), symbol(theirs, at + offset, number)))
+            compared += 1
+    print(f"I/Q of mode {mode}: {compared} symbols against ODR-DabMod, lowest correlation {worst:.5f}, "
+          f"ODR-DabMod {offset // frame} frames apart")
+    if compared < 4 * symbols or worst < 0.99:
+        fail(f"the signal of mode {mode} is not that of ODR-DabMod")
+
+
+def mnsc_seconds(path: Path) -> list[int]:
+    """The UTC times MNSC carries in an ETI(NI) file: one group of four frames each, second of its first frame."""
+    data = path.read_bytes()
+    words = {}
+    out = []
+    for start in range(0, len(data) - ETI_BYTES + 1, ETI_BYTES):
+        frame = data[start:start + ETI_BYTES]
+        streams = frame[5] & 0x7F
+        phase = frame[6] >> 5
+        first, second = frame[8 + 4 * streams], frame[9 + 4 * streams]
+        words[phase & 3] = (first, second)
+        if phase & 3 == 3 and len(words) == 4:
+            def bcd(value: int) -> int:
+                return 10 * ((value >> 4) & 7) + (value & 15)
+
+            (sec, minute), (hour, day), (month, year) = words[1], words[2], words[3]
+            try:
+                out.append(calendar.timegm((2000 + bcd(year), bcd(month), bcd(day), bcd(hour), bcd(minute), bcd(sec))))
+            except ValueError as error:
+                fail(f"{path.name}: MNSC is not a time: {error}")
+            words = {}
+    return out
+
+
+def clock(folder: Path) -> None:
+    (folder / "audio.raw").write_bytes(os.urandom(BITRATE * 3 * 200))
+    text = odr_config(125, 12301).replace("tist false", "tist true").replace(
+        "outputs {\n throttle", 'outputs {\n eti "file://clock_odr.eti?type=raw"\n throttle')
+    (folder / "clock.mux").write_text(text, encoding="utf-8")
+    (folder / "clock.conf").write_text("multiplex_file = multiplex.conf\neti_file = clock_ours.eti\nmnsc_time = on\n"
+                                       "tai_utc = 37\nmax_frames = 125\n", encoding="utf-8")
+    for name, command in (("clock_odr.eti", [OPTIONS.odr_dabmux, "clock.mux"]),
+                          ("clock_ours.eti", [OPTIONS.muxd, "--config", str(folder / "clock.conf")])):
+        before = time.time()
+        subprocess.run(command, cwd=folder, check=True, timeout=60, capture_output=True)
+        times = mnsc_seconds(folder / name)
+        steps = sorted({b - a for a, b in zip(times, times[1:])})
+        if len(times) < 20 or abs(times[0] - before) > 20 or not set(steps) <= {0, 1}:
+            fail(f"MNSC of {name}: {len(times)} times, first {times[:1]} at {before:.0f}, steps {steps}")
+        print(f"MNSC of {name}: {len(times)} times, {times[0] - before:+.1f} s from the clock at the start")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--muxd", required=True)
@@ -211,6 +303,12 @@ def main() -> None:
     from_odr(options, folder)
     to_odr(options, folder)
     modes(options, folder)
+    global OPTIONS
+    OPTIONS = options
+    (folder / "audio.raw").write_bytes(os.urandom(BITRATE * 3 * 500))
+    for mode in (1, 2, 4):
+        iq_match(folder, mode)
+    clock(folder)
     print("INTEROP=PASS")
 
 

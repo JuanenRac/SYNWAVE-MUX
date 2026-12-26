@@ -106,6 +106,7 @@ int main() {
             CHECK(out[i] == (r == 3 + dab::interleaving_delay(i) ? 1 : 0));
         }
     }
-    CHECK(interleaver.next(Bits(128, 0)) == Bits(128, 0));  // another length starts again
+    CHECK(interleaver.next(Bits(128, 0)) == Bits(128, 0));  // another length: nothing of the shorter frames beyond them
+    CHECK(interleaver.next(Bits(), 64) == Bits(64, 0));
     return 0;
 }

@@ -250,7 +250,11 @@ public:
             result.status = Status::WrongAddress;
             return result;
         }
-        if (std::find(finished_.begin(), finished_.end(), f.pseq) != finished_.end()) {
+        const auto done = std::find_if(finished_.begin(), finished_.end(), [&f](const Finished& x) { return x.pseq == f.pseq; });
+        if (done != finished_.end()) {
+            if (f.index < done->have.size()) {
+                done->have[f.index] = true;  // late, not lost
+            }
             result.status = Status::Duplicate;
             return result;
         }
@@ -261,7 +265,7 @@ public:
         auto it = std::find_if(pending_.begin(), pending_.end(), [&f](const Pending& p) { return p.pseq == f.pseq; });
         if (it == pending_.end()) {
             while (!pending_.empty() && pending_.size() >= config_.max_packets_in_flight) {
-                remember(pending_.front().pseq);
+                remember(pending_.front(), false);
                 pending_.pop_front();
                 ++lost_;
             }
@@ -320,7 +324,7 @@ public:
             ++lost_;
         }
         if (built || all) {
-            remember(p.pseq);
+            remember(p, built);
             pending_.erase(it);
         }
         return result;
@@ -328,6 +332,9 @@ public:
 
     std::size_t in_flight() const { return pending_.size(); }
     std::size_t lost() const { return lost_; }  // packets given up or failed
+    // Fragments that never arrived of packets that were rebuilt all the same: what the FEC made up for. Counted when the
+    // packet leaves the memory of the last 32, so it lags by less than a second.
+    std::size_t recovered_fragments() const { return recovered_; }
 
 private:
     struct Pending {
@@ -343,9 +350,23 @@ private:
 
     static constexpr std::size_t kRemembered = 32;
 
-    void remember(std::uint16_t pseq) {
-        finished_.push_back(pseq);
+    struct Finished {
+        std::uint16_t pseq = 0;
+        std::vector<bool> have;  // of a delivered packet; empty for one given up
+    };
+
+    void remember(const Pending& p, bool delivered) {
+        Finished done;
+        done.pseq = p.pseq;
+        if (delivered) {
+            done.have.assign(p.count, false);
+            for (const auto& part : p.parts) {
+                done.have[part.first] = true;
+            }
+        }
+        finished_.push_back(std::move(done));
         if (finished_.size() > kRemembered) {
+            recovered_ += static_cast<std::size_t>(std::count(finished_.front().have.begin(), finished_.front().have.end(), false));
             finished_.pop_front();
         }
     }
@@ -425,8 +446,9 @@ private:
 
     ReassemblerConfig config_;
     std::deque<Pending> pending_;
-    std::deque<std::uint16_t> finished_;
+    std::deque<Finished> finished_;
     std::size_t lost_ = 0;
+    std::size_t recovered_ = 0;
 };
 
 }  // namespace synwave::mux::pft

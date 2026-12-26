@@ -4,6 +4,23 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `synwave-muxd` and `synwave-ediforward`: a PFT destination can spread the fragments of each packet over up to 144 ms (`spread=`), so that a burst of losses is made up for, and set its datagram size and PFT addresses (`mtu=`, `source=`, `dest=`). Off unless written.
+- `synwave-muxd` and `synwave-ediforward`: `reorder_window` holds packets of a single UDP path for a missing or late one. Off by default.
+- `synwave-ediforward`: `destination.N` lines, each with its own protection, and a TCP destination that keeps what is made during a cut.
+- State of the EDI inputs: audio levels and name of the encoder, how far ahead its time stamp is, fragments recovered and packets lost.
+- `synwave-muxd`: the date and time in MNSC (`mnsc_time`, off by default) and the TAI-UTC difference from a leap second bulletin on disk (`tai_utc_file`).
+- Remote control: `settings`, `set KEY VALUE` and `packet SUBCHANNEL ADDRESS on|off`; `show` lists the components of each service and the destinations.
+- I/Q model (`iq_file`) for transmission modes II, III and IV; modes I, II and IV are compared with ODR-DabMod.
+- Recordings of what ODR-AudioEnc and ODR-DabMux send, replayed in the tests of every build.
+
+### Fixed
+
+- Reconfiguration: a sub-channel that shrinks or leaves now does so 15 frames before the announced one (EN 300 401 clause 6.5), and its data still in the time interleaver is sent in the capacity units it had.
+- PFT: fragments that arrive after their packet was rebuilt are no longer counted as recovered.
+- The interoperability tests no longer depend on downloading the TAI-UTC bulletin.
+
 ## [0.1.0] - DAB transmission modes, live reconfiguration, remote control and packet mode
 
 ### Added

@@ -39,6 +39,7 @@ struct Stream {
     unsigned sad = 0;   // start address in capacity units
     unsigned tpl = 0;   // type and protection level, 6 bits
     Bytes data;         // bit rate times 3 bytes
+    unsigned cus = 0;   // capacity units it still occupies in this CIF when more than the data needs (reconfiguration); 0 none
 };
 
 struct LogicalFrame {
@@ -49,6 +50,9 @@ struct LogicalFrame {
     unsigned mnsc = 0xFFFF;
     Bytes fic;                   // 96 bytes
     std::vector<Stream> streams;
+    // Sub-channels that are going away: no more data, only what their time interleaving still holds (sad, cus). Not written
+    // to ETI or EDI; the modulator model uses it.
+    std::vector<Stream> draining;
     bool has_time = false;      // the four fields below are sent
     std::uint32_t tsta = 0;     // position in the second, in units of 1/16384000 s (24 bits)
     std::uint32_t seconds = 0;  // seconds since 2000-01-01T00:00:00 UTC, leap seconds counted
@@ -97,6 +101,7 @@ public:
         carousel_ = std::move(carousel);
         inputs_ = std::move(inputs);
         next_inputs_.clear();
+        advanced_ = false;
         mode_ = ensemble.mode;
         underruns_ = 0;
         configured_ = true;
@@ -123,6 +128,7 @@ public:
         const std::string problem = carousel_.reconfigure(wanted, lead);
         if (problem.empty()) {
             next_inputs_ = std::move(inputs);
+            advanced_ = false;
         }
         return problem;
     }
@@ -137,6 +143,7 @@ public:
         const std::size_t before = carousel_.generation();
         carousel_.begin();
         if (carousel_.generation() == before) {
+            advance();
             return;
         }
         for (Input& to : next_inputs_) {
@@ -148,13 +155,29 @@ public:
         }
         inputs_ = std::move(next_inputs_);
         next_inputs_.clear();
+        advanced_ = false;
     }
+
+    // The bytes the next frame takes of a sub-channel: it changes kAdvanceCifs before an announced reconfiguration for one
+    // that loses capacity units (call begin_frame() first). 0 when the sub-channel is unknown or has already stopped.
+    std::size_t frame_bytes(unsigned sub_channel_id) const {
+        for (const Input& input : inputs_) {
+            if (input.id == sub_channel_id) {
+                return input.stopped ? 0 : input.size;
+            }
+        }
+        return 0;
+    }
+
+    // Clause 6.5 of EN 300 401: the data of a sub-channel that shrinks changes this many CIFs before the new organisation,
+    // so that its time interleaving has left the capacity units it gives up.
+    static constexpr unsigned kAdvanceCifs = 15;
 
     // Appends bytes to the input of a sub-channel. False when the sub-channel is unknown or the data would not fit in its
     // queue; nothing is taken then.
     bool push(unsigned sub_channel_id, const Bytes& data) {
         for (Input& input : inputs_) {
-            if (input.id == sub_channel_id) {
+            if (input.id == sub_channel_id && !input.stopped) {
                 if (data.size() > input.size * config_.max_queued_frames - input.queue.size()) {
                     return false;
                 }
@@ -184,6 +207,11 @@ public:
             stream.scid = input.id;
             stream.sad = input.sad;
             stream.tpl = input.tpl;
+            stream.cus = input.held;
+            if (input.stopped) {
+                frame.draining.push_back(std::move(stream));
+                continue;
+            }
             if (input.queue.size() >= input.size) {
                 input.queue.take(input.size, stream.data);
             } else {
@@ -211,7 +239,38 @@ private:
         unsigned tpl = 0;
         std::size_t size = 0;
         ByteQueue queue;
+        unsigned cus = 0;       // capacity units of its data
+        unsigned held = 0;      // those it still occupies, in the CIFs before a reconfiguration
+        bool stopped = false;   // removed by the announced reconfiguration
     };
+
+    void advance() {
+        if (advanced_ || !carousel_.reconfiguring()) {
+            return;
+        }
+        const unsigned left = (carousel_.switch_at() + fic::kCifCountModulus - carousel_.cif_count()) % fic::kCifCountModulus;
+        if (left > kAdvanceCifs) {
+            return;
+        }
+        advanced_ = true;
+        for (Input& input : inputs_) {
+            const auto to = std::find_if(next_inputs_.begin(), next_inputs_.end(),
+                                         [&input](const Input& other) { return other.id == input.id; });
+            if (to == next_inputs_.end()) {
+                input.held = input.cus;
+                input.stopped = true;
+                input.queue.clear();
+            } else if (to->cus < input.cus) {
+                input.held = input.cus;
+                input.cus = to->cus;
+                input.tpl = to->tpl;
+                if (to->size != input.size) {
+                    input.size = to->size;
+                    input.queue.clear();
+                }
+            }
+        }
+    }
 
     // The place of each sub-channel in the main service channel. An empty string when an ETI frame can carry them.
     static std::string lay_out(const fic::Ensemble& ensemble, std::vector<Input>& inputs) {
@@ -223,7 +282,8 @@ private:
             input.sad = start;
             input.tpl = tpl_of(s.protection, s.level);
             input.size = static_cast<std::size_t>(s.bitrate_kbps) * 3U;
-            start += fic::capacity_units(s.bitrate_kbps, s.level, s.protection);
+            input.cus = fic::capacity_units(s.bitrate_kbps, s.level, s.protection);
+            start += input.cus;
             bytes += input.size;
             inputs.push_back(std::move(input));
         }
@@ -239,6 +299,7 @@ private:
     std::vector<Input> inputs_;
     std::vector<Input> next_inputs_;  // of the announced reconfiguration
     unsigned mode_ = 1;
+    bool advanced_ = false;
     std::size_t underruns_ = 0;
     bool configured_ = false;
 };

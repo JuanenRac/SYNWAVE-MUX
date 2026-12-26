@@ -111,7 +111,8 @@ private:
 
 struct ReceiverConfig {
     bool two_paths = false;
-    std::size_t window = 8;  // packets held for a missing one; used with two paths only
+    std::size_t window = 8;  // packets held for a missing one; used with two paths, or with `ordered`
+    bool ordered = false;    // one path too: only sound packets, each once and in order (for a sender that spreads)
     pft::ReassemblerConfig pft;
 };
 
@@ -165,9 +166,13 @@ public:
     void flush(std::vector<Bytes>& out) { merge_.flush(out); }
 
     bool two_paths() const { return config_.two_paths; }
+    bool ordered() const { return config_.two_paths || config_.ordered; }
+    // PFT fragments that never arrived and the FEC made up for, and packets that could not be rebuilt.
+    std::size_t pft_recovered() const { return (config_.two_paths ? joined_ : alone_[0]).recovered_fragments(); }
+    std::size_t pft_lost() const { return (config_.two_paths ? joined_ : alone_[0]).lost(); }
     const PathStats& path(std::size_t index) const { return paths_[index]; }
     // The stream as a whole: of the merge with two paths, of the only path otherwise.
-    const SequenceStats& stats() const { return config_.two_paths ? merge_.stats() : paths_[0].packets; }
+    const SequenceStats& stats() const { return ordered() ? merge_.stats() : paths_[0].packets; }
     std::size_t too_late() const { return merge_.too_late(); }
 
 private:
@@ -179,7 +184,7 @@ private:
         } else {
             ++paths_[path].damaged;
         }
-        if (!config_.two_paths) {
+        if (!ordered()) {
             out.push_back(packet);
         } else if (sound) {
             merge_.push(packet, out);

@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "synwave/ofdm.hpp"
 #include "synwave/packet.hpp"
 #include "synwave/service.hpp"
 
@@ -221,6 +222,141 @@ int packet_mode() {
     return 0;
 }
 
+// The bits of the data symbols of a transmission frame, without noise.
+dab::Bits demodulate(const std::vector<dab::Sample>& samples, unsigned mode) {
+    const dab::ModeParams p = dab::mode_params(mode);
+    const std::vector<int> carriers = dab::frequency_interleaver(mode);
+    std::vector<std::complex<double>> previous;
+    dab::Bits out((p.symbols - 1) * 2 * p.carriers);
+    for (std::size_t l = 0; l < p.symbols; ++l) {
+        std::vector<std::complex<double>> x(p.fft);
+        for (std::size_t t = 0; t < p.fft; ++t) {
+            x[t] = samples[p.null_samples + l * p.symbol_samples() + p.guard + t];
+        }
+        dab::fft(x, false);
+        for (std::size_t n = 0; l > 0 && n < p.carriers; ++n) {
+            const std::size_t bin = dab::carrier_bin(carriers[n], p.fft);
+            const std::complex<double> y = x[bin] * std::conj(previous[bin]);
+            out[(l - 1) * 2 * p.carriers + n] = y.real() < 0 ? 1 : 0;
+            out[(l - 1) * 2 * p.carriers + p.carriers + n] = y.imag() < 0 ? 1 : 0;
+        }
+        previous = std::move(x);
+    }
+    return out;
+}
+
+unsigned units_of(const dab::Stream& s) {
+    return fic::capacity_units(static_cast<unsigned>(s.data.size() / 3), (s.tpl & 3U) + 1, fic::Protection::EepA);
+}
+
+// Modulates the frames, reads the signal back and finds every bit of every sub-channel where the time interleaving puts
+// it, inside the capacity units the sub-channel occupies in that CIF. The last 15 logical frames are not complete.
+int carried(const std::vector<dab::LogicalFrame>& sent, unsigned mode) {
+    const dab::ModeParams p = dab::mode_params(mode);
+    dab::Modulator modulator;
+    std::vector<dab::Sample> samples;
+    std::vector<dab::Bits> cifs;
+    for (const dab::LogicalFrame& frame : sent) {
+        const dab::ModulatorResult result = modulator.push(frame, samples);
+        CHECK(result == dab::ModulatorResult::Complete || result == dab::ModulatorResult::Pending);
+        if (result != dab::ModulatorResult::Complete) {
+            continue;
+        }
+        CHECK(samples.size() == p.frame_samples());
+        const dab::Bits bits = demodulate(samples, mode);
+        const std::size_t first = cifs.size();
+        for (std::size_t r = 0; r < p.cifs; ++r) {
+            const auto fic_at = bits.begin() + static_cast<std::ptrdiff_t>(r * p.fic_bits);
+            CHECK(dab::Bits(fic_at, fic_at + static_cast<std::ptrdiff_t>(p.fic_bits)) == dab::code_fic(sent[first + r].fic));
+            const auto cif_at = bits.begin() + static_cast<std::ptrdiff_t>(p.cifs * p.fic_bits + r * dab::kCifBits);
+            cifs.emplace_back(cif_at, cif_at + static_cast<std::ptrdiff_t>(dab::kCifBits));
+        }
+    }
+    for (std::size_t r = 0; r + 15 < cifs.size(); ++r) {
+        for (const dab::Stream& s : sent[r].streams) {
+            const dab::Bits codeword = dab::code_sub_channel(s.data, (s.tpl & 3U) + 1);
+            for (std::size_t i = 0; i < codeword.size(); ++i) {
+                const std::size_t c = r + dab::interleaving_delay(i);
+                const dab::Stream* place = nullptr;
+                for (const auto* list : {&sent[c].streams, &sent[c].draining}) {
+                    for (const dab::Stream& other : *list) {
+                        place = other.scid == s.scid ? &other : place;
+                    }
+                }
+                CHECK(place != nullptr);
+                CHECK(i < (place->cus != 0 ? place->cus : units_of(*place)) * dab::kCuBits);
+                CHECK(cifs[c][place->sad * dab::kCuBits + i] == codeword[i]);
+            }
+        }
+    }
+    return 0;
+}
+
+// One logical frame with data of its own for every sub-channel that takes some.
+int make_frames(dab::Multiplexer& mux, unsigned count, std::vector<dab::LogicalFrame>& out) {
+    for (unsigned n = 0; n < count; ++n) {
+        mux.begin_frame();
+        for (const unsigned id : {1U, 5U, 9U}) {
+            Bytes data(mux.frame_bytes(id));
+            for (std::size_t i = 0; i < data.size(); ++i) {
+                data[i] = static_cast<std::uint8_t>(out.size() * 31 + i * 7 + id + (i * i) / 11);
+            }
+            if (!data.empty()) {
+                CHECK(mux.push(id, data));
+            }
+        }
+        dab::LogicalFrame frame;
+        CHECK(mux.next(frame));
+        out.push_back(std::move(frame));
+    }
+    return 0;
+}
+
+int signal_of_every_mode() {
+    CHECK(dab::code_fic(Bytes(128, 1)).size() == 3072);
+    for (unsigned mode = 1; mode <= 4; ++mode) {
+        const std::vector<int> carriers = dab::frequency_interleaver(mode);
+        CHECK(carriers.size() == dab::mode_params(mode).carriers);
+        fic::Ensemble e = example();
+        e.mode = mode;
+        dab::Multiplexer mux;
+        CHECK(mux.configure(e).empty());
+        std::vector<dab::LogicalFrame> sent;
+        CHECK(make_frames(mux, 24, sent) == 0);
+        CHECK(carried(sent, mode) == 0);
+    }
+    CHECK(dab::mode_params(2).frame_samples() == 49152 && dab::mode_params(3).frame_samples() == 49152 &&
+          dab::mode_params(4).frame_samples() == 98304 && dab::mode_params(1).frame_samples() == 196608);
+    return 0;
+}
+
+// Clause 6.5: a sub-channel that shrinks or goes does so 15 CIFs early, and nothing is lost over the change.
+int reconfiguration_of_the_signal() {
+    dab::Multiplexer mux;
+    fic::Ensemble first = example();
+    first.mode = 2;  // one CIF in each transmission frame: a small transform
+    CHECK(mux.configure(first).empty());
+    fic::Ensemble wanted = first;
+    wanted.sub_channels = {{1, 32, 3}, {9, 64, 3}};
+    wanted.services = {{0x4001, "Radio One", "", {{1, fic::kAsctyDabPlus}}}, {0x4003, "Radio Three", "", {{9, fic::kAsctyDabPlus}}}};
+    std::vector<dab::LogicalFrame> sent;
+    CHECK(make_frames(mux, 8, sent) == 0);
+    CHECK(mux.reconfigure(wanted, 48).empty());
+    const unsigned at = mux.switch_at();
+    CHECK(make_frames(mux, at + 40 - 8, sent) == 0);
+    CHECK(mux.generation() == 1);
+    const dab::LogicalFrame& before = sent[at - 16];
+    CHECK(before.streams.size() == 2 && before.streams[0].data.size() == 192 && before.streams[0].cus == 0 &&
+          before.draining.empty());
+    const dab::LogicalFrame& early = sent[at - 15];
+    CHECK(early.streams.size() == 1 && early.streams[0].data.size() == 96 && early.streams[0].cus == 48);
+    CHECK(early.draining.size() == 1 && early.draining[0].scid == 5 && early.draining[0].cus == 72);
+    CHECK(sent[at].streams.size() == 2 && sent[at].streams[0].cus == 0 && sent[at].streams[1].sad == 24 &&
+          sent[at].draining.empty());
+    CHECK(carried(sent, 2) == 0);
+    return 0;
+}
+
 void write_text(const std::filesystem::path& file, const std::string& text) {
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
     out << text;
@@ -255,6 +391,10 @@ int service_control() {
     CHECK(s.command("announce 1 traffic 1", 0) == "{\"ok\":true}\n");
     CHECK(s.command("announce 255 alarm 1", 0).find("\"ok\":false") != std::string::npos);  // alarm = on is not set
     CHECK(s.command("announce 1 off", 0) == "{\"ok\":true}\n");
+    CHECK(s.command("packet 2 7 off", 0) == "{\"ok\":true}\n");
+    CHECK(s.status(0).find("\"packet_addresses\":[{\"address\":7,") != std::string::npos);
+    CHECK(s.status(0).find("\"on\":false}]") != std::string::npos);
+    CHECK(s.command("packet 2 7 on", 0) == "{\"ok\":true}\n");
     CHECK(s.command("nonsense", 0).find("\"ok\":false") != std::string::npos);
     CHECK(s.command("label 4001 \"open", 0).find("\"ok\":false") != std::string::npos);
 
@@ -289,5 +429,8 @@ int service_control() {
 }  // namespace
 
 int main() {
-    return transmission_modes() != 0 || reconfiguration() != 0 || packet_mode() != 0 || service_control() != 0 ? 1 : 0;
+    return transmission_modes() != 0 || reconfiguration() != 0 || packet_mode() != 0 || service_control() != 0 ||
+                   signal_of_every_mode() != 0 || reconfiguration_of_the_signal() != 0
+               ? 1
+               : 0;
 }

@@ -189,14 +189,16 @@ inline Bits convolutional_code(const Bits& in, const Profile& profile) {
     return out;
 }
 
-// The FIC of one CIF in mode I (clauses 10.2 and 11.2.1): 96 bytes to 2304 bits. Empty for another length.
+// The FIC of one CIF (clauses 10.2 and 11.2.1): in modes I, II and IV 96 bytes to 2304 bits, in mode III 128 bytes to
+// 3072 bits. Empty for another length.
 inline Bits code_fic(const std::vector<std::uint8_t>& fibs) {
-    if (fibs.size() != fic::kFibsPerCif * fic::kFibBytes) {
+    const bool three = fibs.size() == fic::kFibsPerCif * fic::kFibBytes;
+    if (!three && fibs.size() != fic::fibs_per_cif(3) * fic::kFibBytes) {
         return Bits();
     }
     Bits bits = unpack_bits(fibs.data(), fibs.size());
     disperse_energy(bits);
-    return convolutional_code(bits, Profile{21, 3, 16, 15});
+    return convolutional_code(bits, three ? Profile{21, 3, 16, 15} : Profile{29, 3, 16, 15});
 }
 
 // One logical frame of a sub-channel (bit rate times 3 bytes) with its protection (clauses 10.3 and 11.3). The result fills
@@ -221,21 +223,18 @@ constexpr unsigned interleaving_delay(std::size_t i) {
 }
 
 // Time interleaving of one sub-channel (clause 12). The frames before the first one count as zeros, so the first 15 outputs
-// are not complete. A change of length starts again: the procedure of a multiplex reconfiguration is not modelled.
+// are not complete. The frames may change their length (a multiplex reconfiguration, clause 6.5): each bit keeps its delay,
+// and `width` says how many bits of the CIF the sub-channel occupies now (0: as many as the codeword has).
 class TimeInterleaver {
 public:
-    Bits next(Bits codeword) {
-        if (codeword.size() != size_) {
-            size_ = codeword.size();
-            for (Bits& frame : history_) {
-                frame.assign(size_, 0);
-            }
-            at_ = 0;
-        }
+    Bits next(Bits codeword, std::size_t width = 0) {
+        Bits out(width != 0 ? width : codeword.size(), 0);
         history_[at_] = std::move(codeword);
-        Bits out(size_);
-        for (std::size_t i = 0; i < size_; ++i) {
-            out[i] = history_[(at_ + kInterleaverDepth - interleaving_delay(i)) % kInterleaverDepth][i];
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            const Bits& frame = history_[(at_ + kInterleaverDepth - interleaving_delay(i)) % kInterleaverDepth];
+            if (i < frame.size()) {
+                out[i] = frame[i];
+            }
         }
         at_ = (at_ + 1) % kInterleaverDepth;
         return out;
@@ -243,7 +242,6 @@ public:
 
 private:
     std::array<Bits, kInterleaverDepth> history_;
-    std::size_t size_ = 0;
     std::size_t at_ = 0;
 };
 

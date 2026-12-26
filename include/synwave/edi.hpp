@@ -176,6 +176,12 @@ struct Frame {
     std::vector<std::uint8_t> fic;
     std::vector<SubChannel> sub_channels;
     std::size_t tag_count = 0;
+    // What ODR-AudioEnc adds in items of its own (read when unknown items are allowed): the highest sample of the audio of
+    // each channel, 0 to 32767 (ODRa), and the name and version of the program (ODRv, sent every ten seconds).
+    bool has_levels = false;
+    int level_left = 0;
+    int level_right = 0;
+    std::string encoder;
 };
 
 struct ReadResult {
@@ -495,6 +501,16 @@ inline ReadResult read_frame(const EdiConfig& config, const std::uint8_t* data, 
             // padding, and the optional items of TS 102 693 clause 5.2 that this reader does not use
         } else if (!config.allow_unknown_tags) {
             return reject(Error::UnknownTag);
+        } else if (tag_name == "ODRa" && length == 4) {
+            frame.has_levels = true;
+            frame.level_left = static_cast<std::int16_t>(be16(value));
+            frame.level_right = static_cast<std::int16_t>(be16(value + 2));
+        } else if (tag_name == "ODRv" && length > 4) {  // the text, then the seconds the program has run
+            frame.encoder.clear();
+            for (std::size_t i = 0; i + 4 < length && i < 64; ++i) {
+                const bool plain = value[i] >= 0x20 && value[i] < 0x7F && value[i] != '"' && value[i] != '\\';
+                frame.encoder += plain ? static_cast<char>(value[i]) : ' ';
+            }
         }
         ++frame.tag_count;
         offset += kTagHeaderBytes + length;

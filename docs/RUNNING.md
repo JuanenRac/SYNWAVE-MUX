@@ -17,11 +17,17 @@ build/synwave-muxd --config docs/examples/muxd.conf
 
 For each sub-channel, `input.N` is `silence` (zeros), `file:PATH` (the raw sub-channel bytes, looped; for DAB+ a file of whole super frames), `zmq:ADDRESS:PORT` (see below), `tcp:ADDRESS:PORT` (the service listens, the encoder connects and sends AF packets) or `udp:ADDRESS:PORT` (AF packets or PFT fragments). From a network source the service takes the sub-channel item whose identifier is N, or else the first one; from an audio encoder (EDI with the STI-D profile, `DSTI`) it takes the first stream. Either way the item must hold exactly one logical frame of the sub-channel (bit rate times 3 bytes). A source is buffered for `prebuffer_frames` before it is used; without data the sub-channel sends zeros and the state shows `stale` or `buffering`.
 
+### EDI encoders
+
+An encoder of others feeds a `tcp` or `udp` input with the EDI of the STI-D profile, as ODR-AudioEnc does with `-e tcp://ADDRESS:PORT` or `-e udp://ADDRESS:PORT`, with `--fec=N` for PFT with Reed-Solomon over UDP and `-T` for time stamps. From its own items the state takes `level_left` and `level_right` (`ODRa`) and `encoder`, the name and version of the program (`ODRv`). A time stamp shows as `timestamp_ahead_ms`: how far ahead of the clock of this computer the frame says it is to be on air. It is shown only; the multiplexer stamps its own frames. A UDP input also shows `pft_recovered_fragments` (fragments that never arrived in packets that were rebuilt anyway) and `pft_lost_packets` (packets given up).
+
+With `reorder_window = N` (0 to 64 packets, 0 and off by default) a network input of one UDP path holds up to N packets while one is missing or late, and hands them on in order; each packet held adds 24 ms. The same key exists for `synwave-ediforward`.
+
 ### ZeroMQ encoders
 
 With `zmq_enabled = on` (off by default), `input.N = zmq:ADDRESS:PORT` listens for one encoder that publishes over ZeroMQ, as ODR-AudioEnc does with `-o tcp://ADDRESS:PORT` (DAB+, or DAB with `--dab`), at the bit rate of the sub-channel. The service speaks the wire protocol itself (ZMTP 3.0, NULL mechanism), without the ZeroMQ library. Each message has a header with version 1, the size and two audio levels, which the state file shows as `level_left` and `level_right` (0 to 32767), and then whole logical frames; a message of another size counts as `rejected`. There is no authentication or encryption (CurveZMQ is not supported): listen on the loopback address or on a network you trust. While the switch is off such an input opens nothing, sends zeros and shows `disabled`. The DAB chain service asks for `mux.zmq_enabled = on` with a `zmq:` source.
 
-`tests/e2e_encoders.py` runs the real ODR-AudioEnc of Debian over ZeroMQ (DAB+ and DAB) and over EDI; the workflow `Interop` runs it in Debian trixie. Other encoders have not been tried.
+`tests/e2e_encoders.py` runs the real ODR-AudioEnc of Debian over ZeroMQ (DAB+ and DAB) and over EDI (TCP, and UDP with FEC and time stamps); the workflow `Interop` runs it in Debian trixie. `tests/test_captures.cpp` replays, on every build, what that encoder and ODR-DabMux sent in such a run (`tests/data/captures`, recorded by `tests/capture_inputs.py`; the sound is made by the script). Other encoders have not been tried.
 
 ## More destinations
 
@@ -35,21 +41,31 @@ With `zmq_enabled = on` (off by default), `input.N = zmq:ADDRESS:PORT` listens f
 | `tcp:ADDRESS:PORT` | connects to a server and sends AF packets; after a cut it connects again within a second |
 | `tcp:ADDRESS:PORT hold=2000` | the same, and what is made during a cut of up to that many milliseconds (24 to 60000) is sent when the connection is back |
 
-The state file lists them under `destinations`: `enabled`, `packets` and, for UDP, `errors` (datagrams the system did not take) or, for TCP, `connected`, `connections` and `discarded` (packets made while there was no connection; what is lost is not sent again). A TCP destination without a connection counts as an alarm. Over UDP nothing tells whether anything arrives.
+A `pft` destination may also carry:
+
+| Option | What it does |
+|---|---|
+| `spread=96` | the fragments of a packet leave over that many milliseconds (a multiple of 24, up to 144) beside those of the packets after it, so that a burst of losses takes a few fragments of several packets, which the Reed-Solomon makes up for, and not most of one. It adds that much delay, and fragments of several packets arrive mixed: a receiver of this project needs `reorder_window` |
+| `mtu=1200` | largest datagram, 64 to 16000 bytes (1400 when not written) |
+| `source=1`, `dest=2` | the PFT header carries these addresses (0 to 65535) |
+
+`synwave-ediforward` takes the same `destination.N` lines, beside its other outputs.
+
+The state file lists them under `destinations`: `enabled`, `packets` and, for UDP, `errors` (datagrams the system did not take), `fec` and `spread_ms` or, for TCP, `connected`, `connections`, `held` (packets waiting for the connection) and `discarded` (packets made while there was no connection; what is lost is not sent again). A TCP destination without a connection counts as an alarm. Over UDP nothing tells whether anything arrives.
 
 ## Changes while running
 
 With `watch_multiplex = on` (off by default) the service reads `multiplex_file` about once a second. A changed file is taken at once, without stopping, when the ensemble identifier, the sub-channels and the services and their components are the same: labels, programme type, language, announcements, service linking, frequencies and the other service information may change. The state file has `multiplex_updates` and, after a refusal or an error in the file, `multiplex_refused` with the reason. Replace the file in one step (write another and rename it). Run `--check` first to see whether a configuration is usable.
 
-A change of the organisation (sub-channels, services, components) is refused unless `reconfiguration = on` (off by default). Then it is a multiplex reconfiguration (EN 300 401 clause 6.5): FIG 0/0 carries the change flags and the CIF from which it applies, the whole configuration to come is sent marked as the next one, and `reconfiguration_lead_cifs` frames later (248, about 6 s, unless written) the multiplex changes without stopping. The CIF count goes on; a sub-channel that keeps its identifier keeps its source and, at the same bit rate, what it had waiting. A new sub-channel with an `input.N` line has its socket opened when the change is announced. A source whose bit rate changes may send the new size from the announcement on. The state has `reconfiguring` and `reconfigurations`. The identifier and the transmission mode of the ensemble only change with a restart, and the 15 frames by which the standard moves the data of a sub-channel that grows or shrinks, a matter of the time interleaver of the transmitter, are not applied. No receiver has followed one of these changes.
+A change of the organisation (sub-channels, services, components) is refused unless `reconfiguration = on` (off by default). Then it is a multiplex reconfiguration (EN 300 401 clause 6.5): FIG 0/0 carries the change flags and the CIF from which it applies, the whole configuration to come is sent marked as the next one, and `reconfiguration_lead_cifs` frames later (248, about 6 s, unless written) the multiplex changes without stopping. The CIF count goes on; a sub-channel that keeps its identifier keeps its source and, at the same bit rate, what it had waiting. A new sub-channel with an `input.N` line has its socket opened when the change is announced. A source whose bit rate changes may send the new size from the announcement on. The state has `reconfiguring` and `reconfigurations`. A sub-channel that shrinks or leaves does so 15 frames before the announced one (clause 6.5), because the time interleaver of the transmitter spreads each frame over 16 CIFs: ETI and EDI carry its new size from then on (a source that changes its bit rate has its new frames taken from then), while its capacity units stay reserved until the announced frame, when growing and new sub-channels start. The I/Q signal of this project sends what is left in the interleaver in those units; a test reads it back and finds every bit, without noise. The identifier and the transmission mode of the ensemble only change with a restart. No receiver has followed one of these changes.
 
 ## Transmission modes
 
-`mode = 1` to `4` in `[ensemble]` (1 when not written). Mode III has 128 bytes of FIC in each frame. Modes II to IV were removed from the later editions of EN 300 401 and are here for equipment that still asks for them. The I/Q model (`iq_file`) and the DAB signal engine are of mode I only.
+`mode = 1` to `4` in `[ensemble]` (1 when not written). Mode III has 128 bytes of FIC in each frame. Modes II to IV were removed from the later editions of EN 300 401 and are here for equipment that still asks for them. The I/Q model (`iq_file`) makes all four; the DAB signal engine is of mode I only. In the workflow `Interop` the I/Q of modes I, II and IV is compared symbol by symbol with what ODR-DabMod makes from the ETI of the same run (correlation of 0.99 or more); mode III is checked by this project's own tests only.
 
 ## Packet mode data
 
-`input.N = packets` makes the packets of a packet mode sub-channel (EN 300 401 clause 5.3.2) from MSC data groups made by another program. Each `packet.N.ADDRESS` line (address 1 to 1021, as in the multiplex) is `dir:FOLDER` (each file one data group, sent in the order of the names, again and again) or `udp:ADDRESS:PORT` (one data group in each datagram, at most 256 waiting). The addresses take turns, and padding packets fill the rest. With `fec_scheme = 1` on the sub-channel the Reed-Solomon FEC of clause 5.3.5 is added. The tests read the packets back and check the CRCs and the code words; no receiver has decoded them.
+`input.N = packets` makes the packets of a packet mode sub-channel (EN 300 401 clause 5.3.2) from MSC data groups made by another program. Each `packet.N.ADDRESS` line (address 1 to 1021, as in the multiplex) is `dir:FOLDER` (each file one data group, sent in the order of the names, again and again) or `udp:ADDRESS:PORT` (one data group in each datagram, at most 256 waiting). The addresses take turns, and padding packets fill the rest. With `fec_scheme = 1` on the sub-channel the Reed-Solomon FEC of clause 5.3.5 is added. Each address can be stopped and let go on by remote command (`packet`), and the state lists under `packet_addresses` its data groups `waiting` and `sent` and whether it is `on`. The tests read the packets back and check the CRCs and the code words; no receiver has decoded them.
 
 ## Remote control
 
@@ -65,8 +81,12 @@ With `control_listen = ADDRESS:PORT` (off by default) one program at a time can 
 | `destination 2 off`, `destination 2 on` | switches a `destination.N` |
 | `reload` | reads the multiplex file now; a new organisation as `reconfiguration` allows |
 | `reconfigure` | reads it now and announces the new organisation |
+| `settings` | the switches and figures in use |
+| `set KEY on`, `set KEY off` | `time_stamps`, `mnsc_time`, `watch_multiplex`, `reconfiguration` |
+| `set KEY NUMBER` | `tist_offset_ms` (0 to 600000), `tai_utc` (32 to 255; refused while it comes from `tai_utc_file`), `reconfiguration_lead_cifs` (24 to 248) |
+| `packet 9 1 off`, `packet 9 1 on` | stops, or lets go on, the data groups of a packet address of a sub-channel |
 
-Labels changed by command last until the file changes or the service starts again.
+Labels changed by command last until the file changes or the service starts again; what `set`, `input`, `destination` and `packet` change lasts until the service starts again, and nothing is written to the settings file.
 
 ## Two network paths
 
@@ -81,13 +101,14 @@ The framing follows the public specifications ETSI TS 102 821 (DCP: AF and PFT l
 | Item | State |
 |---|---|
 | AF packets: header, sequence number, CRC, TAG packet | implemented, output and input |
+| Fragments of several packets sent mixed (`spread=`), reordering on input (`reorder_window`) | implemented, between programs of this project |
 | TAG items `*ptr`, `deti` (FIC, time stamp), `est<n>` | implemented; mode I on output |
 | TAG items `info`, `nasc`, `frpd`, `*dmy` | accepted and ignored on input, not sent |
 | PFT fragments with header CRC and optional source and destination addresses | implemented |
 | Reed-Solomon RS(255,207) protection and interleaving | implemented; settings for up to 5 lost fragments of a packet |
 | Two-path merging | a method of this project, not part of those specifications |
 | Several destinations (`destination.N`), each with its own PFT and FEC; multicast destinations | implemented |
-| Exchange with the programs of Opendigitalradio | ODR-DabMux to `synwave-muxd` and `synwave-muxd` to ODR-DabMod over UDP with PFT, Reed-Solomon and lost fragments, on one computer (`tests/interop_odr.py`); ODR-AudioEnc over EDI and ZeroMQ (`tests/e2e_encoders.py`) |
+| Exchange with the programs of Opendigitalradio | ODR-DabMux to `synwave-muxd` and `synwave-muxd` to ODR-DabMod over UDP with PFT, Reed-Solomon and lost fragments, on one computer (`tests/interop_odr.py`); ODR-AudioEnc over EDI (TCP, UDP with PFT and FEC, time stamps) and ZeroMQ (`tests/e2e_encoders.py`), and recordings of both programs replayed (`tests/test_captures.cpp`) |
 | TCF files of the TAG items (without AF), joining a multicast group on input, IPv6, retransmission requests | not implemented |
 | Security or authentication of the stream | not implemented; use it on a network you trust |
 
@@ -121,7 +142,9 @@ Labels and extended labels, date and time, country, language, programme type, an
 
 ## Time stamps
 
-With `time_stamps = on` each frame carries the time (TIST in ETI, the time stamp of the DETI item in EDI). `tai_utc` is the difference between TAI and UTC in seconds, set by hand, so nothing needs the Internet. On Linux the service warns when the system clock is not synchronised, and `require_synced_clock = on` refuses to start then. A jump of the clock of more than a second moves the multiplex instead of sending a burst (`resyncs` in the state).
+With `time_stamps = on` each frame carries the time (TIST in ETI, the time stamp of the DETI item in EDI). `tai_utc` is the difference between TAI and UTC in seconds, set by hand, so nothing needs the Internet. `tai_utc_file` takes it instead from a leap second bulletin on disk (the `leap-seconds.list` form that the time zone package of a system carries), read again about once an hour; the service does not download it, and does not start when the file says nothing about now. The state has `tai_utc` and `tai_bulletin` (`none`, `current` or `expired`; an expired one is still used).
+
+With `mnsc_time = on` (off by default) the date and time also travel in the MNSC field of ETI and EDI, one group every four frames, for programs that read the clock there. In the workflow `Interop` it is read back beside that of ODR-DabMux. On Linux the service warns when the system clock is not synchronised, and `require_synced_clock = on` refuses to start then. A jump of the clock of more than a second moves the multiplex instead of sending a burst (`resyncs` in the state).
 
 With `require_synced_clock = on` the clock is also asked about once a second while running. If it loses its source, time stamps go on for `time_holdover_s` seconds (default 0) and are then left out until it is synchronised again; `time_reference` in the state says `synchronised`, `holdover` or `lost`. With `require_synced_clock = off` it says `not_required`.
 
@@ -154,7 +177,7 @@ nc 127.0.0.1 9101 | dablin -f eti                # live ETI, with eti_tcp_listen
 welle-cli -f out.iq -c 5A -p "Radio One"         # I/Q at 2.048 MS/s; choose the sample format welle-cli expects
 ```
 
-`iq_format` is `cf32` (default), `cs16` or `cu8`, interleaved I and Q. I/Q takes 16 MB for each second in `cf32` and every output file is limited by `file_max_mb` (it is then renamed to `*.1`), so keep captures short and write them to a fast disk. The first 15 logical frames of the I/Q signal are incomplete (time interleaving).
+`iq_format` is `cf32` (default), `cs16` or `cu8`, interleaved I and Q. I/Q takes 16 MB for each second in `cf32` and every output file is limited by `file_max_mb` (it is then renamed to `*.1`), so keep captures short and write them to a fast disk. The first 15 logical frames of the I/Q signal are incomplete (time interleaving). `welle-cli` and other receivers have not been tried; with transmission modes II to IV use a program that still knows them.
 
 The super frames that SYNWAVE-ENCODER makes by itself carry silent audio, so a player shows the labels, the dynamic label and the slideshow, not sound.
 
