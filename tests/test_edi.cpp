@@ -174,7 +174,7 @@ int main() {
 
     // Rejections of the TAG items.
     CHECK(verdict(af_of(Bytes())) == Error::MissingProtocolTag);  // an empty packet has no protocol item
-    CHECK(verdict(af_of(Bytes(5, 0))) == Error::TagTruncated);
+    CHECK(verdict(af_of(Bytes(5, 1))) == Error::TagTruncated);
     CHECK(verdict(af_of(tags_payload({make_tag("deti", Bytes(2, 0))}))) == Error::MissingProtocolTag);
     CHECK(verdict(af_of(tags_payload({protocol_tag(), protocol_tag()}))) == Error::DuplicateTag);
     CHECK(verdict(af_of(tags_payload({make_tag("*ptr", Bytes{'D', 'E', 'T', 'X', 0, 0, 0, 0})}))) == Error::BadProtocolTag);

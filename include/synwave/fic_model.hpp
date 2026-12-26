@@ -128,6 +128,7 @@ struct Ensemble {
     std::vector<FrequencyList> frequencies = {};
     std::vector<OtherService> other_services = {};
     std::vector<ServiceChange> changes = {};
+    unsigned mode = 1;  // transmission mode, 1 to 4; only mode III has a larger FIC (128 bytes each CIF)
 };
 
 // The time of a FIG 0/10, in UTC.

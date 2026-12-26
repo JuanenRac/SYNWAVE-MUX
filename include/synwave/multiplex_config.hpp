@@ -288,6 +288,9 @@ inline std::string parse_multiplex_config(std::string_view text, fic::Ensemble& 
         if (section == Section::Ensemble) {
             if (key == "id") {
                 number(16, 0xFFFF, e.eid);
+            } else if (key == "mode") {
+                number(10, 4, e.mode);
+                ok = ok && e.mode >= 1;
             } else if (key == "label") {
                 e.label = std::string(value);
             } else if (key == "short_label") {

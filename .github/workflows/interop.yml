@@ -1,0 +1,77 @@
+# =============================================================================
+# SYNWAVE - EDI and ETI against the programs of Opendigitalradio
+# Copyright (C) 2026 JuanenRac (Electro Hobby 3D) <electrohobby3d@gmail.com>
+# GPL-3.0-or-later - see LICENSE
+# =============================================================================
+# synwave-muxd against ODR-DabMux, ODR-DabMod, etisnoop and ODR-AudioEnc (tests/interop_odr.py and
+# tests/e2e_encoders.py). Those programs are installed or built on the runner only; none of them is part of this
+# repository. Simulated data, no radio.
+
+name: Interop
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: interop-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  edi-and-eti:
+    name: ODR-DabMux, ODR-DabMod and etisnoop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install, and build the multiplexer and the analyzer
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends build-essential automake autoconf libtool pkg-config libfaad-dev \
+            odr-dabmux odr-dabmod
+          git clone --quiet https://github.com/Opendigitalradio/etisnoop.git "$RUNNER_TEMP/etisnoop"
+          cd "$RUNNER_TEMP/etisnoop"
+          git checkout --quiet 8a5763bbc35cce7de698cfeac13ef3e2d9f63ae2
+          ./bootstrap.sh > build.log 2>&1 && ./configure >> build.log 2>&1 && make -j4 >> build.log 2>&1 || { tail -50 build.log; exit 1; }
+          cmake -S "$GITHUB_WORKSPACE" -B "$RUNNER_TEMP/mux" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/mux" --target synwave-muxd
+
+      - name: Exchange
+        run: |
+          python3 tests/interop_odr.py --muxd "$RUNNER_TEMP/mux/synwave-muxd" --etisnoop "$RUNNER_TEMP/etisnoop/etisnoop"
+
+  encoder:
+    name: ODR-AudioEnc over ZeroMQ and EDI (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out SYNWAVE-TOOLS
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: JuanenRac/SYNWAVE-TOOLS
+          path: interop-deps/tools
+          persist-credentials: false
+
+      - name: Install and run in Debian trixie
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work debian:trixie bash -c '
+            set -e
+            sh tools/install_stations.sh --no-service
+            cmake -S . -B /tmp/mux -DCMAKE_BUILD_TYPE=Release
+            cmake --build /tmp/mux --target synwave-muxd
+            python3 -B tests/e2e_encoders.py --muxd /tmp/mux/synwave-muxd --tools interop-deps/tools/src
+          '

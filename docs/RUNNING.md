@@ -21,7 +21,7 @@ For each sub-channel, `input.N` is `silence` (zeros), `file:PATH` (the raw sub-c
 
 With `zmq_enabled = on` (off by default), `input.N = zmq:ADDRESS:PORT` listens for one encoder that publishes over ZeroMQ, as ODR-AudioEnc does with `-o tcp://ADDRESS:PORT` (DAB+, or DAB with `--dab`), at the bit rate of the sub-channel. The service speaks the wire protocol itself (ZMTP 3.0, NULL mechanism), without the ZeroMQ library. Each message has a header with version 1, the size and two audio levels, which the state file shows as `level_left` and `level_right` (0 to 32767), and then whole logical frames; a message of another size counts as `rejected`. There is no authentication or encryption (CurveZMQ is not supported): listen on the loopback address or on a network you trust. While the switch is off such an input opens nothing, sends zeros and shows `disabled`. The DAB chain service asks for `mux.zmq_enabled = on` with a `zmq:` source.
 
-`tests/e2e_encoders.py` runs the real ODR-AudioEnc of Debian over ZeroMQ (DAB+ and DAB) and over EDI; it is run by hand on a computer with that encoder (for example in a Debian trixie container after `tools/install_stations.sh --no-service`), not by a workflow. Other encoders have not been tried.
+`tests/e2e_encoders.py` runs the real ODR-AudioEnc of Debian over ZeroMQ (DAB+ and DAB) and over EDI; the workflow `Interop` runs it in Debian trixie. Other encoders have not been tried.
 
 ## More destinations
 
@@ -33,12 +33,40 @@ With `zmq_enabled = on` (off by default), `input.N = zmq:ADDRESS:PORT` listens f
 | `udp:ADDRESS:PORT pft` | PFT fragments |
 | `udp:ADDRESS:PORT pft fec=2` | PFT with Reed-Solomon, so that 2 fragments of a packet may be lost (0 to 5; 0 corrects damaged bytes only) |
 | `tcp:ADDRESS:PORT` | connects to a server and sends AF packets; after a cut it connects again within a second |
+| `tcp:ADDRESS:PORT hold=2000` | the same, and what is made during a cut of up to that many milliseconds (24 to 60000) is sent when the connection is back |
 
 The state file lists them under `destinations`: `enabled`, `packets` and, for UDP, `errors` (datagrams the system did not take) or, for TCP, `connected`, `connections` and `discarded` (packets made while there was no connection; what is lost is not sent again). A TCP destination without a connection counts as an alarm. Over UDP nothing tells whether anything arrives.
 
 ## Changes while running
 
-With `watch_multiplex = on` (off by default) the service reads `multiplex_file` about once a second. A changed file is taken at once, without stopping, when the ensemble identifier, the sub-channels and the services and their components are the same: labels, programme type, language, announcements, service linking, frequencies and the other service information may change. Anything else is refused and needs a restart, because this multiplexer does not announce a reconfiguration in FIG 0/0 ahead of time. The state file has `multiplex_updates` and, after a refusal or an error in the file, `multiplex_refused` with the reason. Replace the file in one step (write another and rename it). Run `--check` first to see whether a configuration is usable.
+With `watch_multiplex = on` (off by default) the service reads `multiplex_file` about once a second. A changed file is taken at once, without stopping, when the ensemble identifier, the sub-channels and the services and their components are the same: labels, programme type, language, announcements, service linking, frequencies and the other service information may change. The state file has `multiplex_updates` and, after a refusal or an error in the file, `multiplex_refused` with the reason. Replace the file in one step (write another and rename it). Run `--check` first to see whether a configuration is usable.
+
+A change of the organisation (sub-channels, services, components) is refused unless `reconfiguration = on` (off by default). Then it is a multiplex reconfiguration (EN 300 401 clause 6.5): FIG 0/0 carries the change flags and the CIF from which it applies, the whole configuration to come is sent marked as the next one, and `reconfiguration_lead_cifs` frames later (248, about 6 s, unless written) the multiplex changes without stopping. The CIF count goes on; a sub-channel that keeps its identifier keeps its source and, at the same bit rate, what it had waiting. A new sub-channel with an `input.N` line has its socket opened when the change is announced. A source whose bit rate changes may send the new size from the announcement on. The state has `reconfiguring` and `reconfigurations`. The identifier and the transmission mode of the ensemble only change with a restart, and the 15 frames by which the standard moves the data of a sub-channel that grows or shrinks, a matter of the time interleaver of the transmitter, are not applied. No receiver has followed one of these changes.
+
+## Transmission modes
+
+`mode = 1` to `4` in `[ensemble]` (1 when not written). Mode III has 128 bytes of FIC in each frame. Modes II to IV were removed from the later editions of EN 300 401 and are here for equipment that still asks for them. The I/Q model (`iq_file`) and the DAB signal engine are of mode I only.
+
+## Packet mode data
+
+`input.N = packets` makes the packets of a packet mode sub-channel (EN 300 401 clause 5.3.2) from MSC data groups made by another program. Each `packet.N.ADDRESS` line (address 1 to 1021, as in the multiplex) is `dir:FOLDER` (each file one data group, sent in the order of the names, again and again) or `udp:ADDRESS:PORT` (one data group in each datagram, at most 256 waiting). The addresses take turns, and padding packets fill the rest. With `fec_scheme = 1` on the sub-channel the Reed-Solomon FEC of clause 5.3.5 is added. The tests read the packets back and check the CRCs and the code words; no receiver has decoded them.
+
+## Remote control
+
+With `control_listen = ADDRESS:PORT` (off by default) one program at a time can send commands, one a line, and gets one line of JSON for each. With `control_token` nothing is done before `auth TOKEN`, and a token is required to listen anywhere but the loopback address. There is no encryption.
+
+| Command | What it does |
+|---|---|
+| `help`, `status`, `show` | the commands, the state, the multiplex in use |
+| `label ensemble "Text" ["Short"]`, `label 4001 "Text"` | changes a label now |
+| `pty 4001 4`, `pty 4001 off` | dynamic programme type (not with `control_file`) |
+| `announce 1 traffic 1`, `announce 1 off` | announcement on a cluster (not with `control_file`) |
+| `input 1 off`, `input 1 on` | silences a sub-channel, or lets its source through again |
+| `destination 2 off`, `destination 2 on` | switches a `destination.N` |
+| `reload` | reads the multiplex file now; a new organisation as `reconfiguration` allows |
+| `reconfigure` | reads it now and announces the new organisation |
+
+Labels changed by command last until the file changes or the service starts again.
 
 ## Two network paths
 
@@ -48,7 +76,7 @@ The state of each network input then shows `seq_lost`, `seq_duplicated`, `seq_re
 
 ## EDI and protection: what is and is not implemented
 
-The framing follows the public specifications ETSI TS 102 821 (DCP: AF and PFT layers) and ETSI TS 102 693 (EDI). Nothing has been checked against equipment or software of others.
+The framing follows the public specifications ETSI TS 102 821 (DCP: AF and PFT layers) and ETSI TS 102 693 (EDI). What has been exchanged with other software is in the table; no equipment has been tried.
 
 | Item | State |
 |---|---|
@@ -59,6 +87,7 @@ The framing follows the public specifications ETSI TS 102 821 (DCP: AF and PFT l
 | Reed-Solomon RS(255,207) protection and interleaving | implemented; settings for up to 5 lost fragments of a packet |
 | Two-path merging | a method of this project, not part of those specifications |
 | Several destinations (`destination.N`), each with its own PFT and FEC; multicast destinations | implemented |
+| Exchange with the programs of Opendigitalradio | ODR-DabMux to `synwave-muxd` and `synwave-muxd` to ODR-DabMod over UDP with PFT, Reed-Solomon and lost fragments, on one computer (`tests/interop_odr.py`); ODR-AudioEnc over EDI and ZeroMQ (`tests/e2e_encoders.py`) |
 | TCF files of the TAG items (without AF), joining a multicast group on input, IPv6, retransmission requests | not implemented |
 | Security or authentication of the stream | not implemented; use it on a network you trust |
 
@@ -194,7 +223,7 @@ Another DAB+ encoder than the one of SYNWAVE can be used too. It is a separate p
 - **EDI**, the way of ODR-AudioEnc and other encoders that feed a multiplexer. Write `source.1 = tcp:127.0.0.1:9201` and point the EDI output of the encoder at that address, at the bit rate of the sub-channel. The service does not start or stop that program. The statistics show the source as `external`, and the state of the input is under `mux`.
 - **Standard output**: `source.1 = external:external.conf`, where the program writes DAB+ super frames and `synwave-encoderd` runs it (see `docs/CODEC_STAGES.md` of SYNWAVE-ENCODER).
 
-The licence and the patents of that program are yours to check. ODR-AudioEnc, for example, mixes licences (Apache 2.0, LGPL, GPL and, for its HE-AAC part, the licence of the Fraunhofer FDK AAC library, which grants no patent licence); HE-AAC is covered by patents. SYNWAVE does not include, link or distribute it. Over ZeroMQ write `source.1 = zmq:127.0.0.1:9201` instead. The chain service is tested with a stand-in that codes no audio (`tests/external_encoder_stand_in.py`); `synwave-muxd` itself is tested with ODR-AudioEnc over EDI and ZeroMQ (`tests/e2e_encoders.py`).
+The licence and the patents of that program are yours to check. ODR-AudioEnc, for example, mixes licences (Apache 2.0, LGPL, GPL and, for its HE-AAC part, the licence of the Fraunhofer FDK AAC library, which grants no patent licence); HE-AAC is covered by patents. SYNWAVE does not include, link or distribute it. Over ZeroMQ write `source.1 = zmq:127.0.0.1:9201` instead. The chain service is tested with a stand-in that codes no audio (`tests/external_encoder_stand_in.py`); `synwave-muxd` itself is tested with ODR-AudioEnc over EDI and ZeroMQ (`tests/e2e_encoders.py`, workflow `Interop`).
 
 A program that ends, or whose frame count stands still, is started again, waiting longer each time in a row. The statistics file is JSON replaced in one step: `state` (`starting`, `running`, `degraded`, `stopped`), for each program its `pid`, `restarts`, `stalls` and `last_exit`, and the state of the multiplexer and of each encoder (`null` when a program has not written one). It also carries the ensemble identifier and labels and the source and bit rate of each sub-channel, as configured when the service started. `origin` is `SIMULATED`: nothing is on air. SYNWAVE-SERVER on the same computer reads the file when `SYNWAVE_DAB_CHAIN_FILE` names it (off by default).
 

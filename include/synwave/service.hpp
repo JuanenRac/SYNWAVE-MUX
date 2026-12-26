@@ -5,6 +5,7 @@
 // =============================================================================
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -21,11 +22,13 @@
 #include <utility>
 #include <vector>
 
+#include "synwave/byte_queue.hpp"
 #include "synwave/dab_time.hpp"
 #include "synwave/edi_out.hpp"
 #include "synwave/multiplex.hpp"
 #include "synwave/multiplex_config.hpp"
 #include "synwave/ofdm.hpp"
+#include "synwave/packet.hpp"
 #include "synwave/pft.hpp"
 #include "synwave/redundancy.hpp"
 #include "synwave/stream.hpp"
@@ -40,7 +43,7 @@ namespace synwave::mux::service {
 
 using Bytes = std::vector<std::uint8_t>;
 
-enum class InputKind { Silence, File, Tcp, Udp, Zmq };
+enum class InputKind { Silence, File, Tcp, Udp, Zmq, Packets };
 enum class IqFormat { Cf32, Cs16, Cu8 };
 
 struct Endpoint {
@@ -55,6 +58,16 @@ struct InputSpec {
     std::optional<Endpoint> second;  // a second UDP path of the same source
 };
 
+// Where the data groups of one packet address come from: a UDP port (one data group in each datagram) or a folder whose
+// files are one data group each, sent in the order of their names and again from the first.
+struct PacketSpec {
+    unsigned subchannel = 0;
+    unsigned address = 0;
+    bool folder = false;
+    std::string path;
+    Endpoint endpoint;
+};
+
 // One more place the EDI goes to, with its own protection: a UDP address (unicast or multicast, AF packets or PFT
 // fragments) or a TCP server this service connects to, and connects again to after a cut.
 struct Destination {
@@ -63,6 +76,7 @@ struct Destination {
     Endpoint endpoint;
     bool pft = false;
     int fec = -1;  // lost fragments of a packet that can be made again, 0 to 5; -1 without Reed-Solomon
+    std::uint32_t hold_ms = 0;  // TCP: what is made during a cut this long is sent when the connection is back
     bool enabled = false;  // destination.N.enabled; nothing is sent while off
 };
 
@@ -73,6 +87,11 @@ struct ServiceConfig {
     std::vector<Destination> destinations;  // destination.N
     bool zmq_enabled = false;               // the switch of every zmq input
     bool watch_multiplex = false;           // take a changed multiplex file without stopping
+    bool reconfiguration = false;           // announce a change of the organisation and make it while running
+    std::uint32_t reconfiguration_lead_cifs = fic::kLongestLead;
+    std::vector<PacketSpec> packets;        // packet.N.ADDRESS
+    std::optional<Endpoint> control_listen;  // remote control; off without it
+    std::string control_token;               // asked for before any command; needed off the loopback address
     std::map<unsigned, InputSpec> inputs;  // by sub-channel id; one without an entry is silent
     std::string eti_file;
     std::string edi_file;
@@ -113,7 +132,7 @@ inline bool endpoint(std::string_view text, Endpoint& out) {
     return udp::detail::endpoint(out.address, out.port, ignored);
 }
 
-// "udp:ADDRESS:PORT [pft] [fec=N]" or "tcp:ADDRESS:PORT".
+// "udp:ADDRESS:PORT [pft] [fec=N]" or "tcp:ADDRESS:PORT [hold=MILLISECONDS]".
 inline bool destination(const std::string& text, Destination& out) {
     std::istringstream words(text);
     std::string first;
@@ -132,6 +151,9 @@ inline bool destination(const std::string& text, Destination& out) {
         } else if (!out.tcp && word.rfind("fec=", 0) == 0 && out.fec < 0 &&
                    synwave::mux::detail::to_unsigned(std::string_view(word).substr(4), 10, lost) && lost <= pft::kMaxRecoverable) {
             out.fec = static_cast<int>(lost);
+        } else if (out.tcp && word.rfind("hold=", 0) == 0 && out.hold_ms == 0 &&
+                   synwave::mux::detail::to_unsigned(std::string_view(word).substr(5), 10, lost) && lost >= 24 && lost <= 60000) {
+            out.hold_ms = static_cast<std::uint32_t>(lost);
         } else {
             return false;
         }
@@ -190,6 +212,8 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
             } else if (value.rfind("zmq:", 0) == 0) {
                 spec.kind = InputKind::Zmq;
                 ok = ok && detail::endpoint(std::string_view(value).substr(4), spec.endpoint);
+            } else if (value == "packets") {
+                spec.kind = InputKind::Packets;
             } else {
                 ok = ok && value == "silence";
             }
@@ -222,6 +246,39 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
             if (ok) {
                 c.destinations.push_back(d);
             }
+        } else if (key.rfind("packet.", 0) == 0) {
+            PacketSpec p;
+            const std::size_t dot = key.find('.', 7);
+            unsigned long address = 0;
+            ok = dot != std::string::npos &&
+                 synwave::mux::detail::to_unsigned(std::string_view(key).substr(7, dot - 7), 10, whole) && whole <= 63 &&
+                 synwave::mux::detail::to_unsigned(std::string_view(key).substr(dot + 1), 10, address) && address >= 1 &&
+                 address <= packet::kMaxAddress;
+            p.subchannel = static_cast<unsigned>(whole);
+            p.address = static_cast<unsigned>(address);
+            if (value.rfind("dir:", 0) == 0 && value.size() > 4) {
+                p.folder = true;
+                p.path = value.substr(4);
+            } else {
+                ok = ok && value.rfind("udp:", 0) == 0 && detail::endpoint(std::string_view(value).substr(4), p.endpoint);
+            }
+            for (const PacketSpec& other : c.packets) {
+                ok = ok && (other.subchannel != p.subchannel || other.address != p.address);
+            }
+            if (ok) {
+                c.packets.push_back(p);
+            }
+        } else if (key == "reconfiguration") {
+            ok = synwave::mux::detail::to_bool(value, c.reconfiguration);
+        } else if (key == "reconfiguration_lead_cifs") {
+            count(c.reconfiguration_lead_cifs, fic::kShortestLead, fic::kLongestLead);
+        } else if (key == "control_listen") {
+            Endpoint e;
+            ok = detail::endpoint(value, e);
+            c.control_listen = e;
+        } else if (key == "control_token") {
+            c.control_token = value;
+            ok = value.size() >= 12 && value.size() <= 128 && value.find(' ') == std::string::npos;
         } else if (key == "watch_multiplex") {
             ok = synwave::mux::detail::to_bool(value, c.watch_multiplex);
         } else if (key == "redundancy_window") {
@@ -307,6 +364,15 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
     const std::string problem = edi::parse_output_config(output_lines, c.output);
     if (!problem.empty()) {
         return "EDI output: " + problem;
+    }
+    for (const PacketSpec& p : c.packets) {
+        const auto input = c.inputs.find(p.subchannel);
+        if (input == c.inputs.end() || input->second.kind != InputKind::Packets) {
+            return "packet." + std::to_string(p.subchannel) + " needs input." + std::to_string(p.subchannel) + " = packets";
+        }
+    }
+    if (c.control_listen && c.control_token.empty() && c.control_listen->address.rfind("127.", 0) != 0) {
+        return "control_listen off the loopback address needs control_token";
     }
     if (c.multiplex_file.empty()) {
         return "multiplex_file is missing";
@@ -427,7 +493,13 @@ struct Input {
     unsigned id = 0;
     std::size_t frame = 0;  // bytes of one logical frame
     InputSpec spec;
-    std::deque<std::uint8_t> buffer;
+    ByteQueue buffer;
+    std::size_t next_frame = 0;  // bytes of a frame after the announced reconfiguration, 0 none or the same
+    ByteQueue next_buffer;       // data that already has that size
+    bool muted = false;          // by remote control: zeros go out, the source is still read
+    std::unique_ptr<packet::Packetiser> packets_of;
+    std::vector<std::pair<PacketSpec, std::unique_ptr<net::UdpSource>>> data_sources;
+    std::map<unsigned, std::size_t> next_file;  // of a folder, by address
     std::unique_ptr<net::TcpSource> tcp;
     std::unique_ptr<net::UdpSource> udp;
     std::unique_ptr<net::UdpSource> udp_second;
@@ -459,6 +531,7 @@ struct Output {
     std::size_t packets = 0;  // datagrams sent, or AF packets written to a TCP connection
     std::size_t errors = 0;   // datagrams the system did not take
     std::size_t discarded = 0;  // AF packets made while there was no TCP connection
+    std::deque<Bytes> held;     // those kept for hold_ms
 };
 
 class Service {
@@ -487,7 +560,7 @@ public:
             return problem;
         }
         for (const auto& entry : config.inputs) {
-            bool known = false;
+            bool known = config.reconfiguration;  // it may appear with a later configuration
             for (const fic::SubChannel& s : ensemble.sub_channels) {
                 known = known || s.id == entry.first;
             }
@@ -495,59 +568,30 @@ public:
                 return "input." + std::to_string(entry.first) + " names a sub-channel that does not exist";
             }
         }
+        if (!config.iq_file.empty() && ensemble.mode != 1) {
+            return "iq_file needs transmission mode I";
+        }
         if (config.require_synced_clock && clock_probe_() != std::optional<bool>(true)) {
             return "the system clock is not synchronised (require_synced_clock)";
         }
         ensemble_ = ensemble;
         inputs_.clear();
+        next_inputs_.clear();
         for (const fic::SubChannel& s : ensemble.sub_channels) {
-            auto input = std::make_unique<Input>();
-            input->id = s.id;
-            input->frame = static_cast<std::size_t>(s.bitrate_kbps) * 3U;
-            const auto spec = config.inputs.find(s.id);
-            if (spec != config.inputs.end()) {
-                input->spec = spec->second;
-            }
-            if (input->spec.kind == InputKind::Zmq && !config.zmq_enabled) {
-                input->disabled = true;
-                input->spec.kind = InputKind::Silence;
-            }
-            const InputSpec& in = input->spec;
-            if (in.kind == InputKind::File) {
-                std::string data;
-                if (!read_file(path(in.path), data) || data.size() < input->frame) {
-                    return "cannot read a whole frame from " + in.path;
-                }
-                input->file.assign(data.begin(), data.end());
-            } else if (in.kind == InputKind::Tcp) {
-                input->tcp = std::make_unique<net::TcpSource>();
-                if (!input->tcp->open(in.endpoint.address, in.endpoint.port)) {
-                    return "cannot listen on TCP port " + std::to_string(in.endpoint.port);
-                }
-            } else if (in.kind == InputKind::Udp) {
-                input->udp = std::make_unique<net::UdpSource>();
-                if (!input->udp->open(in.endpoint.address, in.endpoint.port)) {
-                    return "cannot listen on UDP port " + std::to_string(in.endpoint.port);
-                }
-                if (in.second) {
-                    input->udp_second = std::make_unique<net::UdpSource>();
-                    if (!input->udp_second->open(in.second->address, in.second->port)) {
-                        return "cannot listen on UDP port " + std::to_string(in.second->port);
-                    }
-                }
-            } else if (in.kind == InputKind::Zmq) {
-                input->zmq = std::make_unique<zmq::Source>();
-                if (!input->zmq->open(in.endpoint.address, in.endpoint.port)) {
-                    return "cannot listen on TCP port " + std::to_string(in.endpoint.port);
-                }
-            }
-            if (input->tcp || input->udp) {
-                link::ReceiverConfig receiving;
-                receiving.two_paths = input->udp_second != nullptr;
-                receiving.window = config.redundancy_window;
-                input->receiver = std::make_unique<link::Receiver>(receiving);
+            std::unique_ptr<Input> input;
+            problem = open_input(s, input);
+            if (!problem.empty()) {
+                return problem;
             }
             inputs_.push_back(std::move(input));
+        }
+        if (config.control_listen) {
+            remote_ = std::make_unique<net::TcpSource>();
+            if (!remote_->open(config.control_listen->address, config.control_listen->port)) {
+                return "cannot listen on TCP port " + std::to_string(config.control_listen->port);
+            }
+        } else {
+            remote_.reset();
         }
         const std::uint64_t limit = static_cast<std::uint64_t>(config.file_max_mb) << 20;
         const std::pair<const std::string*, RollingFile*> files[3] = {
@@ -582,27 +626,13 @@ public:
         for (const Destination& d : config.destinations) {
             auto output = std::make_unique<Output>();
             output->spec = d;
-            edi::OutputConfig settings;
-            settings.udp_enabled = !d.tcp;
-            settings.udp_address = d.endpoint.address;
-            settings.udp_port = d.endpoint.port;
-            settings.pft_enabled = d.pft;
-            settings.pft.fec = d.fec >= 0;
-            settings.pft.recoverable = d.fec > 0 ? static_cast<unsigned>(d.fec) : 0;
-            const std::string where = "destination." + std::to_string(d.id) + ": ";
-            if (!d.enabled) {
-                // listed in the state, with nothing opened
-            } else if (d.tcp) {
-                if (!output->tcp.open(d.endpoint.address, d.endpoint.port)) {
-                    return where + "bad address";
-                }
-            } else {
-                problem = output->udp.open(settings);
+            if (d.enabled) {  // otherwise listed in the state, with nothing opened
+                problem = open_destination(*output);
                 if (!problem.empty()) {
-                    return where + problem;
+                    return "destination." + std::to_string(d.id) + ": " + problem;
                 }
             }
-            output->packetizer = std::make_unique<edi::Packetizer>(settings);
+            output->packetizer = std::make_unique<edi::Packetizer>(destination_settings(d));
             outputs_.push_back(std::move(output));
         }
         multiplex_text_ = text;
@@ -630,6 +660,162 @@ public:
         for (auto& input : inputs_) {
             receive(*input, unix_ms);
         }
+        for (auto& input : next_inputs_) {  // new sub-channels of an announced reconfiguration
+            if (input) {
+                receive(*input, unix_ms);
+            }
+        }
+        serve_remote(unix_ms);
+    }
+
+    // One command of the remote control and its answer, a line of JSON. See docs/RUNNING.md.
+    std::string command(const std::string& line, std::int64_t unix_ms) {
+        std::vector<std::string> words;
+        std::string word;
+        bool quoted = false;
+        bool any = false;
+        for (const char c : line) {
+            if (c == '"') {
+                quoted = !quoted;
+                any = true;
+            } else if (!quoted && (c == ' ' || c == '\t' || c == '\r')) {
+                if (any) {
+                    words.push_back(word);
+                }
+                word.clear();
+                any = false;
+            } else {
+                word += c;
+                any = true;
+            }
+        }
+        if (any) {
+            words.push_back(word);
+        }
+        if (words.empty() || quoted) {
+            return answer("a command, with its quotes closed, is expected");
+        }
+        const std::string& verb = words[0];
+        unsigned long one = 0;
+        unsigned long two = 0;
+        bool on = false;
+        if (verb == "help") {
+            return "{\"ok\":true,\"commands\":[\"status\",\"show\",\"label ensemble|SID TEXT [SHORT]\",\"pty SID CODE|off\","
+                   "\"announce CLUSTER TYPE SUBCHANNEL\",\"announce CLUSTER off\",\"input N on|off\",\"destination N on|off\","
+                   "\"reload\",\"reconfigure\"]}\n";
+        }
+        if (verb == "status") {
+            return status(unix_ms);
+        }
+        if (verb == "show") {
+            return show();
+        }
+        if (verb == "label" && (words.size() == 3 || words.size() == 4)) {
+            fic::Ensemble wanted = ensemble_;
+            const std::string short_label = words.size() == 4 ? words[3] : std::string();
+            if (words[1] == "ensemble") {
+                wanted.label = words[2];
+                wanted.short_label = short_label;
+            } else {
+                bool found = false;
+                if (synwave::mux::detail::to_unsigned(words[1], 16, one)) {
+                    for (fic::Service& s : wanted.services) {
+                        if (s.sid == one) {
+                            s.label = words[2];
+                            s.short_label = short_label;
+                            found = true;
+                        }
+                    }
+                }
+                if (!found) {
+                    return answer("there is no service " + words[1]);
+                }
+            }
+            const std::string problem = multiplexer_.update(wanted);
+            if (problem.empty()) {
+                ensemble_ = wanted;
+                ++updates_;
+            }
+            return answer(problem);
+        }
+        if ((verb == "pty" && words.size() == 3) || (verb == "announce" && (words.size() == 3 || words.size() == 4))) {
+            if (!config_.control_file.empty()) {
+                return answer("announcements and programme types come from control_file");
+            }
+            std::map<unsigned, std::string> announced = remote_announcements_;
+            std::map<std::uint32_t, unsigned> types = remote_types_;
+            if (verb == "pty") {
+                if (!synwave::mux::detail::to_unsigned(words[1], 16, one)) {
+                    return answer("a service identifier in hexadecimal is expected");
+                }
+                if (words[2] == "off") {
+                    types.erase(static_cast<std::uint32_t>(one));
+                } else if (synwave::mux::detail::to_unsigned(words[2], 10, two) && two <= 31) {
+                    types[static_cast<std::uint32_t>(one)] = static_cast<unsigned>(two);
+                } else {
+                    return answer("a programme type is 0 to 31 or off");
+                }
+            } else {
+                if (!synwave::mux::detail::to_unsigned(words[1], 10, one) || one < 1 || one > 255) {
+                    return answer("a cluster is 1 to 255");
+                }
+                if (words.size() == 3 && words[2] == "off") {
+                    announced.erase(static_cast<unsigned>(one));
+                } else if (words.size() == 4) {
+                    announced[static_cast<unsigned>(one)] = words[1] + " " + words[2] + " " + words[3];
+                } else {
+                    return answer("announce CLUSTER TYPE SUBCHANNEL or announce CLUSTER off");
+                }
+            }
+            std::string text;
+            for (const auto& entry : announced) {
+                text += entry.second + "\n";
+            }
+            for (const auto& entry : types) {
+                std::ostringstream one_line;
+                one_line << "pty " << std::hex << entry.first << std::dec << " " << entry.second << "\n";
+                text += one_line.str();
+            }
+            std::vector<fic::Switching> active;
+            std::map<std::uint32_t, unsigned> dynamic;
+            if (!parse_control(text, ensemble_, active, dynamic)) {
+                return answer("the multiplex does not allow it");
+            }
+            multiplexer_.set_switching(active);
+            multiplexer_.set_programme_types(dynamic);
+            remote_announcements_ = std::move(announced);
+            remote_types_ = std::move(types);
+            return answer("");
+        }
+        if ((verb == "input" || verb == "destination") && words.size() == 3 &&
+            synwave::mux::detail::to_unsigned(words[1], 10, one) && synwave::mux::detail::to_bool(words[2], on)) {
+            if (verb == "input") {
+                for (auto& input : inputs_) {
+                    if (input->id == one) {
+                        input->muted = !on;
+                        return answer("");
+                    }
+                }
+                return answer("there is no sub-channel " + words[1]);
+            }
+            for (auto& output : outputs_) {
+                if (output->spec.id == one) {
+                    return answer(set_destination(output, on));
+                }
+            }
+            return answer("there is no destination " + words[1]);
+        }
+        if (verb == "reload" || verb == "reconfigure") {
+            const std::size_t before = updates_;
+            multiplex_text_.clear();
+            read_multiplex(verb == "reconfigure" || config_.reconfiguration);
+            if (!refused_.empty()) {
+                return answer(refused_);
+            }
+            return "{\"ok\":true,\"updated\":" + std::string(updates_ != before ? "true" : "false") +
+                   ",\"reconfiguring\":" + (multiplexer_.reconfiguring() ? "true" : "false") + "}\n";
+        }
+        return answer("unknown command or wrong arguments; try help");
     }
 
     // Makes and writes one logical frame. False before a successful open().
@@ -638,6 +824,11 @@ public:
             return false;
         }
         poll(unix_ms);
+        const std::size_t generation = multiplexer_.generation();
+        multiplexer_.begin_frame();
+        if (multiplexer_.generation() != generation) {
+            take_over_inputs();
+        }
         for (auto& input : inputs_) {
             feed(*input);
         }
@@ -649,7 +840,7 @@ public:
             multiplexer_.clear_time();
         }
         if (config_.watch_multiplex && frames_ % 42 == 0) {
-            read_multiplex();
+            read_multiplex(config_.reconfiguration);
         }
         for (auto& output : outputs_) {
             output->tcp.maintain(unix_ms);
@@ -704,7 +895,7 @@ public:
             const char* state = "ok";
             if (in->spec.kind == InputKind::Silence) {
                 state = in->disabled ? "disabled" : "silence";
-            } else if (in->spec.kind != InputKind::File &&
+            } else if (in->spec.kind != InputKind::File && in->spec.kind != InputKind::Packets &&
                        (in->last_data_ms < 0 || unix_ms - in->last_data_ms > static_cast<std::int64_t>(config_.stale_ms))) {
                 state = "stale";
                 ++alarms;
@@ -715,7 +906,8 @@ public:
                 ++alarms;
             }
             list << (first ? "" : ",") << "{\"subchannel\":" << in->id << ",\"state\":\"" << state
-                 << "\",\"buffered_frames\":" << in->buffer.size() / in->frame << ",\"packets\":" << in->packets
+                 << "\",\"muted\":" << (in->muted ? "true" : "false")
+                 << ",\"buffered_frames\":" << in->buffer.size() / in->frame << ",\"packets\":" << in->packets
                  << ",\"rejected\":" << in->rejected << ",\"underruns\":" << in->underruns
                  << ",\"overflow_bytes\":" << in->overflows << ",\"connections\":" << in->connections;
             if (in->receiver) {
@@ -758,6 +950,8 @@ public:
             << ",\"output_errors\":" << errors << ",\"tcp_clients\":" << fanout_.clients()
             << ",\"tcp_clients_dropped\":" << fanout_.dropped() << ",\"eti_tcp_clients\":" << eti_fanout_.clients()
             << ",\"eti_tcp_clients_dropped\":" << eti_fanout_.dropped() << ",\"control_errors\":" << control_errors_
+            << ",\"reconfiguring\":" << (multiplexer_.reconfiguring() ? "true" : "false")
+            << ",\"reconfigurations\":" << multiplexer_.generation()
             << ",\"multiplex_updates\":" << updates_ << ",\"multiplex_refused\":\"" << refused_
             << "\",\"destinations\":[" << destinations.str() << "],\"inputs\":[" << list.str() << "]}\n";
         return out.str();
@@ -803,6 +997,7 @@ private:
         reader.allow_unknown_tags = true;  // other encoders add items of their own
         reader.allow_sti = true;           // an audio encoder sends STI-D (DSTI); the first stream is then the one taken
         reader.max_payload_bytes = 65535;
+        reader.fic_bytes = ensemble_.mode == 3 ? 128U : 96U;
         const edi::ReadResult result = edi::read_frame(reader, packet);
         const edi::SubChannel* found = nullptr;
         if (result.ok()) {
@@ -812,7 +1007,8 @@ private:
                 }
             }
         }
-        if (found == nullptr || found->data.size() != input.frame) {
+        if (found == nullptr ||
+            (found->data.size() != input.frame && (input.next_frame == 0 || found->data.size() != input.next_frame))) {
             ++input.rejected;
             return;
         }
@@ -823,14 +1019,28 @@ private:
     void accept(Input& input, const Bytes& data, std::int64_t unix_ms) {
         ++input.packets;
         input.last_data_ms = unix_ms;
-        input.buffer.insert(input.buffer.end(), data.begin(), data.end());
-        while (input.buffer.size() > input.frame * config_.buffer_frames) {
-            input.buffer.erase(input.buffer.begin(), input.buffer.begin() + static_cast<std::ptrdiff_t>(input.frame));
-            input.overflows += input.frame;
+        const bool ahead = input.next_frame != 0 && data.size() % input.next_frame == 0 && data.size() % input.frame != 0;
+        ByteQueue& buffer = ahead ? input.next_buffer : input.buffer;
+        const std::size_t frame = ahead ? input.next_frame : input.frame;
+        buffer.push(data.data(), data.size());
+        while (buffer.size() > frame * config_.buffer_frames) {
+            buffer.drop(frame);
+            input.overflows += frame;
         }
     }
 
     void receive(Input& input, std::int64_t unix_ms) {
+        for (auto& source : input.data_sources) {
+            Bytes group;
+            for (unsigned i = 0; source.second && i < 64 && source.second->receive(group); ++i) {
+                if (input.packets_of->push(source.first.address, group)) {
+                    ++input.packets;
+                    input.last_data_ms = unix_ms;
+                } else {
+                    ++input.rejected;
+                }
+            }
+        }
         if (input.tcp) {
             Bytes data;
             input.tcp->poll(data);
@@ -855,7 +1065,9 @@ private:
             input.connections = input.zmq->connections();
             for (const Bytes& message : messages) {
                 zmq::EncoderMessage audio;
-                if (!zmq::parse_encoder_message(message, audio) || audio.data.size() % input.frame != 0) {
+                if (!zmq::parse_encoder_message(message, audio) ||
+                    (audio.data.size() % input.frame != 0 &&
+                     (input.next_frame == 0 || audio.data.size() % input.next_frame != 0))) {
                     ++input.rejected;  // damaged, or coded at another bit rate than the sub-channel
                     continue;
                 }
@@ -904,14 +1116,16 @@ private:
                 input.at = (input.at + take_bytes) % input.file.size();
             }
             input.primed = true;
+        } else if (input.spec.kind == InputKind::Packets) {
+            refill(input);
+            data = input.packets_of->frame(input.frame);
+            input.primed = true;
         } else if (input.spec.kind != InputKind::Silence) {
             // A few frames are kept back first, to take up the jitter of the network.
             input.primed = input.primed ? input.buffer.size() >= input.frame
                                         : input.buffer.size() >= input.frame * config_.prebuffer_frames;
             if (input.primed) {
-                const auto end = input.buffer.begin() + static_cast<std::ptrdiff_t>(input.frame);
-                data.assign(input.buffer.begin(), end);
-                input.buffer.erase(input.buffer.begin(), end);
+                input.buffer.take(input.frame, data);
             } else if (input.packets != 0) {
                 ++input.underruns;
             }
@@ -921,14 +1135,285 @@ private:
             zero = zero && byte == 0;
         }
         input.silent_frames = zero ? input.silent_frames + 1 : 0;
-        if (!data.empty()) {
+        if (!data.empty() && !input.muted) {
             multiplexer_.push(input.id, data);
         }
     }
 
-    // A changed multiplex file while running: labels and service information are taken at once, without stopping. What
-    // changes the organisation of the multiplex is refused, because it needs a restart.
-    void read_multiplex() {
+    // A folder of data groups starts again when everything of it has gone out.
+    void refill(Input& input) {
+        for (auto& source : input.data_sources) {
+            const PacketSpec& spec = source.first;
+            if (!spec.folder || input.packets_of->waiting(spec.address) != 0) {
+                continue;
+            }
+            std::size_t& at = input.next_file[spec.address];
+            std::vector<std::string> names;
+            std::error_code error;
+            for (const auto& entry : std::filesystem::directory_iterator(path(spec.path), error)) {
+                if (entry.is_regular_file(error) && names.size() < 1000) {
+                    names.push_back(entry.path().string());
+                }
+            }
+            std::sort(names.begin(), names.end());
+            std::string group;
+            if (!names.empty() && read_file(names[at++ % names.size()], group) &&
+                input.packets_of->push(spec.address, Bytes(group.begin(), group.end()))) {
+                ++input.packets;
+            }
+        }
+    }
+
+    // The input of one sub-channel with its sockets. An empty string on success.
+    std::string open_input(const fic::SubChannel& s, std::unique_ptr<Input>& out) {
+        auto input = std::make_unique<Input>();
+        input->id = s.id;
+        input->frame = static_cast<std::size_t>(s.bitrate_kbps) * 3U;
+        const auto spec = config_.inputs.find(s.id);
+        if (spec != config_.inputs.end()) {
+            input->spec = spec->second;
+        }
+        if (input->spec.kind == InputKind::Zmq && !config_.zmq_enabled) {
+            input->disabled = true;
+            input->spec.kind = InputKind::Silence;
+        }
+        const InputSpec& in = input->spec;
+        if (in.kind == InputKind::File) {
+            std::string data;
+            if (!read_file(path(in.path), data) || data.size() < input->frame) {
+                return "cannot read a whole frame from " + in.path;
+            }
+            input->file.assign(data.begin(), data.end());
+        } else if (in.kind == InputKind::Tcp) {
+            input->tcp = std::make_unique<net::TcpSource>();
+            if (!input->tcp->open(in.endpoint.address, in.endpoint.port)) {
+                return "cannot listen on TCP port " + std::to_string(in.endpoint.port);
+            }
+        } else if (in.kind == InputKind::Udp) {
+            input->udp = std::make_unique<net::UdpSource>();
+            if (!input->udp->open(in.endpoint.address, in.endpoint.port)) {
+                return "cannot listen on UDP port " + std::to_string(in.endpoint.port);
+            }
+            if (in.second) {
+                input->udp_second = std::make_unique<net::UdpSource>();
+                if (!input->udp_second->open(in.second->address, in.second->port)) {
+                    return "cannot listen on UDP port " + std::to_string(in.second->port);
+                }
+            }
+        } else if (in.kind == InputKind::Zmq) {
+            input->zmq = std::make_unique<zmq::Source>();
+            if (!input->zmq->open(in.endpoint.address, in.endpoint.port)) {
+                return "cannot listen on TCP port " + std::to_string(in.endpoint.port);
+            }
+        } else if (in.kind == InputKind::Packets) {
+            input->packets_of = std::make_unique<packet::Packetiser>(s.fec_scheme == 1);
+            for (const PacketSpec& p : config_.packets) {
+                if (p.subchannel != s.id) {
+                    continue;
+                }
+                std::unique_ptr<net::UdpSource> socket;
+                if (!p.folder) {
+                    socket = std::make_unique<net::UdpSource>();
+                    if (!socket->open(p.endpoint.address, p.endpoint.port)) {
+                        return "cannot listen on UDP port " + std::to_string(p.endpoint.port);
+                    }
+                }
+                input->data_sources.emplace_back(p, std::move(socket));
+            }
+        }
+        if (input->tcp || input->udp) {
+            link::ReceiverConfig receiving;
+            receiving.two_paths = input->udp_second != nullptr;
+            receiving.window = config_.redundancy_window;
+            input->receiver = std::make_unique<link::Receiver>(receiving);
+        }
+        out = std::move(input);
+        return std::string();
+    }
+
+    // Announces a new organisation and opens what its new sub-channels need, so that their sources can connect before.
+    std::string announce(const fic::Ensemble& wanted) {
+        std::vector<std::unique_ptr<Input>> added;
+        for (const fic::SubChannel& s : wanted.sub_channels) {
+            const bool kept = std::any_of(inputs_.begin(), inputs_.end(), [&s](const auto& in) { return in->id == s.id; });
+            added.emplace_back();
+            if (!kept) {
+                const std::string problem = open_input(s, added.back());
+                if (!problem.empty()) {
+                    return problem;
+                }
+            }
+        }
+        const std::string problem = multiplexer_.reconfigure(wanted, config_.reconfiguration_lead_cifs);
+        if (!problem.empty()) {
+            return problem;
+        }
+        for (auto& input : inputs_) {
+            for (const fic::SubChannel& s : wanted.sub_channels) {
+                const std::size_t frame = static_cast<std::size_t>(s.bitrate_kbps) * 3U;
+                if (s.id == input->id && frame != input->frame) {
+                    input->next_frame = frame;
+                }
+            }
+        }
+        next_inputs_ = std::move(added);
+        next_ensemble_ = wanted;
+        return std::string();
+    }
+
+    // The announced organisation is now on air: the inputs that stay keep their sockets, those that go are closed.
+    void take_over_inputs() {
+        std::vector<std::unique_ptr<Input>> now;
+        for (std::size_t i = 0; i < next_ensemble_.sub_channels.size(); ++i) {
+            const fic::SubChannel& s = next_ensemble_.sub_channels[i];
+            if (next_inputs_[i]) {
+                now.push_back(std::move(next_inputs_[i]));
+                continue;
+            }
+            for (auto& input : inputs_) {
+                if (input && input->id == s.id) {
+                    if (input->next_frame != 0) {
+                        input->frame = input->next_frame;
+                        input->buffer = std::move(input->next_buffer);
+                        input->next_buffer.clear();
+                        input->next_frame = 0;
+                        input->primed = false;
+                    }
+                    now.push_back(std::move(input));
+                    break;
+                }
+            }
+        }
+        inputs_ = std::move(now);
+        next_inputs_.clear();
+        ensemble_ = next_ensemble_;
+        remote_announcements_.clear();
+        remote_types_.clear();
+    }
+
+    static std::string json_text(const std::string& text) {  // for the state and the answers
+        std::string out;
+        for (const char c : text) {
+            out += c == '"' || c == '\\' || static_cast<unsigned char>(c) < 0x20 ? ' ' : c;
+        }
+        return out;
+    }
+
+    static std::string answer(const std::string& problem) {
+        return problem.empty() ? std::string("{\"ok\":true}\n") : "{\"ok\":false,\"error\":\"" + json_text(problem) + "\"}\n";
+    }
+
+    std::string show() const {
+        std::ostringstream out;
+        out << "{\"ok\":true,\"ensemble\":{\"id\":" << ensemble_.eid << ",\"label\":\"" << json_text(ensemble_.label)
+            << "\",\"mode\":" << ensemble_.mode << "},\"subchannels\":[";
+        for (std::size_t i = 0; i < ensemble_.sub_channels.size(); ++i) {
+            const fic::SubChannel& s = ensemble_.sub_channels[i];
+            out << (i == 0 ? "" : ",") << "{\"id\":" << s.id << ",\"bitrate_kbps\":" << s.bitrate_kbps
+                << ",\"level\":" << s.level << "}";
+        }
+        out << "],\"services\":[";
+        for (std::size_t i = 0; i < ensemble_.services.size(); ++i) {
+            const fic::Service& s = ensemble_.services[i];
+            out << (i == 0 ? "" : ",") << "{\"sid\":" << s.sid << ",\"label\":\"" << json_text(s.label) << "\"}";
+        }
+        out << "]}\n";
+        return out.str();
+    }
+
+    // A destination switched on or off: it starts again with new sockets and keeps the numbering of its packets.
+    static std::string set_destination(std::unique_ptr<Output>& output, bool on) {
+        if (on == output->spec.enabled) {
+            return std::string();
+        }
+        auto fresh = std::make_unique<Output>();
+        fresh->spec = output->spec;
+        fresh->spec.enabled = on;
+        if (on) {
+            const std::string problem = open_destination(*fresh);
+            if (!problem.empty()) {
+                return problem;
+            }
+        }
+        fresh->packetizer = std::move(output->packetizer);
+        fresh->packets = output->packets;
+        fresh->errors = output->errors;
+        fresh->discarded = output->discarded;
+        output = std::move(fresh);
+        return std::string();
+    }
+
+    static edi::OutputConfig destination_settings(const Destination& d) {
+        edi::OutputConfig settings;
+        settings.udp_enabled = !d.tcp;
+        settings.udp_address = d.endpoint.address;
+        settings.udp_port = d.endpoint.port;
+        settings.pft_enabled = d.pft;
+        settings.pft.fec = d.fec >= 0;
+        settings.pft.recoverable = d.fec > 0 ? static_cast<unsigned>(d.fec) : 0;
+        return settings;
+    }
+
+    static std::string open_destination(Output& output) {
+        const Destination& d = output.spec;
+        if (d.tcp) {
+            return output.tcp.open(d.endpoint.address, d.endpoint.port) ? std::string() : "bad address";
+        }
+        return output.udp.open(destination_settings(d));
+    }
+
+    // One line from the client of the remote control at a time; with a token, nothing is done before "auth TOKEN".
+    void serve_remote(std::int64_t unix_ms) {
+        if (!remote_) {
+            return;
+        }
+        Bytes data;
+        remote_->poll(data, 4096);
+        if (remote_->connections() != remote_connections_) {
+            remote_connections_ = remote_->connections();
+            remote_line_.clear();
+            remote_trusted_ = config_.control_token.empty();
+        }
+        for (const std::uint8_t byte : data) {
+            if (byte != '\n') {
+                remote_line_ += static_cast<char>(byte);
+                if (remote_line_.size() > 512) {
+                    remote_->disconnect();
+                    remote_line_.clear();
+                    return;
+                }
+                continue;
+            }
+            if (!remote_line_.empty() && remote_line_.back() == '\r') {
+                remote_line_.pop_back();
+            }
+            std::string reply;
+            if (remote_trusted_) {
+                reply = command(remote_line_, unix_ms);
+            } else {
+                const std::string wanted = "auth " + config_.control_token;
+                unsigned difference = remote_line_.size() == wanted.size() ? 0U : 1U;
+                for (std::size_t i = 0; i < remote_line_.size() && i < wanted.size(); ++i) {
+                    difference |= static_cast<unsigned>(remote_line_[i] ^ wanted[i]);
+                }
+                remote_trusted_ = difference == 0;
+                reply = answer(remote_trusted_ ? "" : "not authorised");
+            }
+            remote_->reply(Bytes(reply.begin(), reply.end()));
+            remote_line_.clear();
+            if (!remote_trusted_) {
+                remote_->disconnect();
+                return;
+            }
+        }
+    }
+
+    // A changed multiplex file while running: labels and service information are taken at once, without stopping. A change
+    // of the organisation is announced and made later when `may_reconfigure`; otherwise it is refused and needs a restart.
+    void read_multiplex(bool may_reconfigure) {
+        if (multiplexer_.reconfiguring()) {
+            return;  // the file is read again when the change has been made
+        }
         std::string text;
         if (!read_file(path(config_.multiplex_file), text) || text == multiplex_text_) {
             return;
@@ -937,16 +1422,19 @@ private:
         fic::Ensemble wanted;
         std::string problem = dab::parse_multiplex_config(text, wanted);
         if (problem.empty()) {
-            problem = multiplexer_.update(wanted);
+            if (may_reconfigure && !fic::same_organisation(ensemble_, wanted)) {
+                problem = announce(wanted);
+            } else {
+                problem = multiplexer_.update(wanted);
+                if (problem.empty()) {
+                    ensemble_ = wanted;
+                }
+            }
         }
         if (problem.empty()) {
-            ensemble_ = wanted;
             ++updates_;
         }
-        refused_.clear();
-        for (const char c : problem) {  // it goes into the JSON of the state
-            refused_ += c == '"' || c == '\\' || static_cast<unsigned char>(c) < 0x20 ? ' ' : c;
-        }
+        refused_ = json_text(problem);  // it goes into the JSON of the state
     }
 
     void read_control() {
@@ -991,14 +1479,25 @@ private:
                 if (!output->spec.tcp) {
                     ++(output->udp.send(datagram) ? output->packets : output->errors);
                 } else if (output->tcp.connected()) {
+                    for (const Bytes& kept : output->held) {  // what the cut left behind goes first
+                        output->tcp.send(kept);
+                        ++output->packets;
+                    }
+                    output->held.clear();
                     output->tcp.send(datagram);
                     ++output->packets;
+                } else if (output->spec.hold_ms != 0) {
+                    output->held.push_back(datagram);
+                    if (output->held.size() > output->spec.hold_ms / dab::kFrameMs) {
+                        output->held.pop_front();
+                        ++output->discarded;
+                    }
                 } else {
                     ++output->discarded;
                 }
             }
         }
-        if (!config_.iq_file.empty()) {
+        if (!config_.iq_file.empty() && ensemble_.mode == 1) {  // the modulator model is of mode I only
             std::vector<dab::Sample> samples;
             if (modulator_.push(frame, samples) == dab::ModulatorResult::Complete) {
                 write_iq(samples);
@@ -1032,6 +1531,14 @@ private:
     fic::Ensemble ensemble_;  // of the multiplex, to check what the control file asks for
     dab::Modulator modulator_;
     std::vector<std::unique_ptr<Input>> inputs_;
+    std::vector<std::unique_ptr<Input>> next_inputs_;  // by sub-channel of next_ensemble_, empty for those that stay
+    fic::Ensemble next_ensemble_;
+    std::unique_ptr<net::TcpSource> remote_;
+    std::string remote_line_;
+    std::size_t remote_connections_ = 0;
+    bool remote_trusted_ = false;
+    std::map<unsigned, std::string> remote_announcements_;  // by cluster
+    std::map<std::uint32_t, unsigned> remote_types_;
     RollingFile eti_;
     RollingFile edi_;
     RollingFile iq_;

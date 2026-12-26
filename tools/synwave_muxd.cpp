@@ -93,6 +93,8 @@ int main(int argc, char** argv) {
         std::string directory = std::filesystem::path(file).parent_path().string();
         if (check_only) {  // open nothing: no sockets, no output files
             config.edi_listen.reset();
+            config.control_listen.reset();
+            config.packets.clear();
             config.eti_listen.reset();
             config.output.udp_enabled = false;
             config.destinations.clear();
@@ -133,8 +135,10 @@ int main(int argc, char** argv) {
             if (behind > 1000 || behind < -1000) {
                 mux.resynchronise(now);
             } else if (behind < 0) {
+                // Nothing to do before the frame is due but what arrives, which waits in the buffers of the system: the
+                // inputs are looked at twice for each frame of 24 ms, not every few milliseconds.
                 mux.poll(now);
-                std::this_thread::sleep_for(std::chrono::milliseconds(behind < -4 ? 4 : -behind));
+                std::this_thread::sleep_for(std::chrono::milliseconds(behind < -12 ? 12 : -behind));
                 continue;
             }
         } else {

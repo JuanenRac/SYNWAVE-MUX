@@ -124,6 +124,8 @@ int main() {
     // --- Tag headers and lengths ---
     Bytes seven_extra = protocol_tag();
     seven_extra.insert(seven_extra.end(), 7, 0);
+    CHECK(verdict(af_of(seven_extra)) == Error::None);  // zeros that fill to a multiple of 8, as ODR-DabMux sends
+    seven_extra.back() = 1;
     CHECK(verdict(af_of(seven_extra)) == Error::TagTruncated);  // fewer bytes than a tag header
     CHECK(read_frame(strict, af_of(tags_payload({protocol_tag(), make_tag("*dmy", Bytes())}))).ok());  // a header alone is fine
     CHECK(verdict(af_of(tags_payload({protocol_tag(), make_tag("zzzz", Bytes(3, 1), 32)}))) == Error::TagTruncated);  // one byte short
