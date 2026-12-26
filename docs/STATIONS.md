@@ -125,6 +125,10 @@ It builds `synwave-muxd` and `synwave-encoderd` (into `/opt/synwave/encoder`; `-
 SYNWAVE-ENCODER from a folder instead of cloning them) and installs ODR-AudioEnc beside it as the other choice and the
 fallback; `--no-odr` leaves ODR out.
 
+A release package carries the same installer with the programs already built: unpacked after its checksum and signature are
+verified, `sudo sh install_stations.sh --programs .` sets up the service with no compiler and uses the encoder already
+installed in `/opt/synwave/encoder`. The one command of SYNWAVE-OS (`update_cm5.py`) does those checks by itself.
+
 The service `synwave-stations` starts with ten example stations for **laboratory tests only**
 (`docs/examples/stations.example.json`). Their audio and logos belong to their broadcasters: do not pass them on and do
 not transmit them.

@@ -6,6 +6,7 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- The package build gives one installable package for arm64 and one for amd64 (`tools/make_package.py`), each with its installer; `install_stations.sh --programs FOLDER` sets up the stations from it with no compiler and no download from a repository.
 - `synwave-signal-fm`: the multiband FM audio processor of SYNWAVE-ENCODER can take the place of the pre-emphasis and ceiling stages (`audio_processor`, off by default), with its station settings and sound in `processor_file` and `preset_file` and its meters in the last line of a run.
 
 ### Tests

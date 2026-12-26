@@ -22,13 +22,17 @@ concurrency:
 
 jobs:
   build:
-    name: Build and attest
-    runs-on: ubuntu-24.04-arm
+    name: Build (${{ matrix.arch }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: amd64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
     outputs:
       version: ${{ steps.plan.outputs.version }}
     steps:
@@ -59,39 +63,43 @@ jobs:
           set -euo pipefail
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --target synwave-muxd synwave-leveller -j 4
-          test "$(uname -m)" = aarch64
       - name: Pack the programs
         shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          mkdir -p out
-          python3 - "out/synwave-mux-$VERSION.tgz" <<'PY'
-          import gzip, io, os, sys, tarfile
-          from pathlib import Path
+          python3 tools/make_package.py --build build --out out --arch "$ARCH"
 
-          entries = [("VERSION", (os.environ["VERSION"] + "\n").encode())]
-          for source, name in [('build/synwave-muxd', 'synwave-muxd'), ('build/libsynwave-leveller.so', 'libsynwave-leveller.so'), ('docs/examples/stations.example.json', 'stations.example.json'), ('tools/chain_audio.py', 'chain_audio.py'), ('tools/chain_cpu.py', 'chain_cpu.py'), ('tools/chain_network.py', 'chain_network.py'), ('tools/synwave_stations.py', 'synwave_stations.py'), ('tools/station_audio.py', 'station_audio.py'), ('tools/station_languages.py', 'station_languages.py'), ('tools/station_leveller.py', 'station_leveller.py'), ('tools/station_model.py', 'station_model.py'), ('tools/station_net.py', 'station_net.py'), ('tools/station_text.py', 'station_text.py'), ('tools/synwave_chain.py', 'synwave_chain.py')]:
-              path = Path(source)
-              if path.is_dir():
-                  entries += [((Path(name) / item.relative_to(path)).as_posix(), item.read_bytes())
-                              for item in sorted(path.rglob("*")) if item.is_file() and "__pycache__" not in item.parts]
-              elif path.is_file():
-                  entries.append((name, path.read_bytes()))
-              else:
-                  raise SystemExit("::error::missing " + source)
-          with open(sys.argv[1], "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=9, mtime=0) as zipped:
-              with tarfile.open(fileobj=zipped, mode="w", format=tarfile.GNU_FORMAT) as tar:
-                  for name, data in entries:
-                      info = tarfile.TarInfo(name)
-                      info.size = len(data)
-                      info.mode = 0o644
-                      info.mtime = int(os.environ["SOURCE_DATE_EPOCH"])
-                      tar.addfile(info, io.BytesIO(data))
-          print(len(entries), "files packed")
-          PY
+      - name: Keep the files of this processor
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: parts-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 1
+
+  assemble:
+    name: List and attest
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download the files of both processors
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: parts-*
+          merge-multiple: true
+          path: out
 
       - name: Write SHA256SUMS
         shell: bash
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           set -euo pipefail
           cd out
@@ -108,14 +116,14 @@ jobs:
       - name: Upload the build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: synwave-mux-${{ steps.plan.outputs.version }}
+          name: synwave-mux-${{ needs.build.outputs.version }}
           path: out/*
           if-no-files-found: error
           retention-days: 30
 
   verify:
     name: Verify the artifact
-    needs: build
+    needs: [build, assemble]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
