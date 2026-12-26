@@ -143,6 +143,7 @@ class Config:
         self.psy_models: dict = {}
         self.resample: dict = {}
         self.input_rates: dict = {}
+        self.packet_lines: dict = {}  # (sub-channel, address): "dir:FOLDER" or "udp:ADDRESS:PORT", for source = packets
         self.audio_dir = None  # the only folder a file: or sdp: source of the apply file is read from
         self.chosen = sources_override  # the sources of the apply file, which take the place of those of this file
         self.mux_settings: dict = {}
@@ -177,6 +178,18 @@ class Config:
                 self.numbers[key] = int(value)
                 if key == "levels_interval_ms" and 0 < int(value) < 50:
                     raise ConfigError(where + f"{key} is 0 (off) or at least 50")
+            elif name == "packet" and dot and value:
+                ident_text, _, address = rest.partition(".")
+                if not (ident_text.isdigit() and int(ident_text) <= 63 and address.isdigit() and 1 <= int(address) <= 1021):
+                    raise ConfigError(where + "packet.<sub-channel>.<address>: the address is 1 to 1021")
+                kind, _, place = value.partition(":")
+                if kind not in ("dir", "udp") or not place:
+                    raise ConfigError(where + f"{key} is dir:FOLDER or udp:ADDRESS:PORT")
+                if kind == "dir":
+                    value = f"dir:{self.input_path(place)}"
+                if (int(ident_text), int(address)) in self.packet_lines:
+                    raise ConfigError(where + "repeated key " + key)
+                self.packet_lines[int(ident_text), int(address)] = value
             elif (dot and name in ("source", "pad_file", "slides_dir", "channel_mode", "sbr", "silence_after_s",
                               "tls_verify", "psy_model", "resample", "input_rate")
                   and rest.isdigit() and int(rest) <= 63 and value):
@@ -303,7 +316,7 @@ class Config:
                                             if kind in chain_audio.CODECS)]
 
     def source(self, where: str, value: str):
-        if value in ("silence", "none"):
+        if value in ("silence", "none", "packets"):
             return value, None
         kind, colon, name = value.partition(":")
         if colon and name and kind in chain_audio.CODECS:
@@ -319,7 +332,7 @@ class Config:
             raise ConfigError(where + "a tone cannot be a source: use aac:file:PATH or mp2:file:PATH with a recording of "
                               "one, or external:FILE with an encoder of your own")
         raise ConfigError(where + "a source is silence, aac:INPUT, mp2:INPUT, external:FILE, tcp:ADDRESS:PORT, "
-                          "udp:ADDRESS:PORT, zmq:ADDRESS:PORT, file:PATH or none")
+                          "udp:ADDRESS:PORT, zmq:ADDRESS:PORT, file:PATH, packets or none")
 
     def check_sources(self) -> None:
         try:
@@ -329,7 +342,7 @@ class Config:
         self.multiplex_text = text
         self.sub_channels = multiplex_sub_channels(text)
         self.ensemble = multiplex_ensemble(text)
-        named = (set(self.sources) | set(self.pad_files) | set(self.slides_dirs) | set(self.channel_modes) | set(self.sbr)
+        named = (set(self.sources) | {ident for ident, _ in self.packet_lines} | set(self.pad_files) | set(self.slides_dirs) | set(self.channel_modes) | set(self.sbr)
                  | set(self.silence_after) | set(self.psy_models) | set(self.resample) | set(self.input_rates))
         for ident in sorted(named):
             if ident not in self.sub_channels:
@@ -339,6 +352,11 @@ class Config:
                 raise ConfigError(f"source.{ident}: {kind} makes DAB+, and this sub-channel carries DAB audio (use mp2:)")
             if kind == "mp2" and "dab+" in self.sub_channels[ident]["types"]:
                 raise ConfigError(f"source.{ident}: mp2 makes DAB audio, and this sub-channel carries DAB+ (use aac:)")
+            types = self.sub_channels[ident]["types"]
+            if kind == "packets" and "packet" not in types:
+                raise ConfigError(f"source.{ident}: packets needs a sub-channel with a packet component")
+            if kind in CODED_SOURCES and types == {"packet"}:
+                raise ConfigError(f"source.{ident}: {kind} makes audio, and this sub-channel carries packet data (use packets)")
             if ident in self.channel_modes and kind not in CODED_SOURCES:
                 raise ConfigError(f"channel_mode.{ident} goes with a source that synwave-encoderd codes: silence, aac:, mp2: "
                                   "or external:FILE")
@@ -360,6 +378,13 @@ class Config:
             if from_file:
                 source.resample = self.resample.get(ident, False)
                 source.input_rate = self.input_rates.get(ident)
+        given = {ident for ident, _ in self.packet_lines}
+        wanted = {ident for ident, (kind, _) in self.sources.items() if kind == "packets"}
+        for ident in sorted(given - wanted):
+            raise ConfigError(f"packet.{ident}.* goes with source.{ident} = packets")
+        for ident in sorted(wanted - given):
+            raise ConfigError(f"source.{ident} = packets needs at least one packet.{ident}.ADDRESS line")
+
         taken = {str(self.numbers["encoder_port_base"] + ident): ident for ident in self.encoder_ids()}
         for ident, (kind, name) in sorted(self.sources.items()):
             if kind in ("tcp", "zmq") and name.rpartition(":")[2] in taken:
@@ -391,6 +416,10 @@ class Config:
                 lines.append(f"input.{ident} = file:{name}")
             elif kind in CODED_SOURCES:
                 lines.append(f"input.{ident} = tcp:127.0.0.1:{self.numbers['encoder_port_base'] + ident}")
+            elif kind == "packets":
+                lines.append(f"input.{ident} = packets")
+                lines += [f"packet.{ident}.{address} = {value}" for (sub_channel, address), value
+                          in sorted(self.packet_lines.items()) if sub_channel == ident]
             elif kind in NETWORK_SOURCES:
                 lines.append(f"input.{ident} = {kind}:{name}")
         lines += [f"{key} = {value}" for key, value in sorted(self.mux_settings.items())]
@@ -642,7 +671,7 @@ class Chain:
                 "processes": [child.report(now) for child in self.children], "mux": mux, "encoders": encoders}
 
     def source_report(self, ident: int, kind: str) -> dict:
-        report = {"subchannel": ident, "source": "external" if kind in NETWORK_SOURCES + chain_audio.CODECS else kind,
+        report = {"subchannel": ident, "source": "external" if kind in NETWORK_SOURCES + chain_audio.CODECS + ("packets",) else kind,
                   "bitrate_kbps": self.config.sub_channels[ident]["bitrate"] or None}
         if ident in self.config.channel_modes:
             report["channel_mode"] = self.config.channel_modes[ident]

@@ -6,6 +6,7 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- DAB chain service: `source.N = packets` with `packet.N.ADDRESS` lines carries packet mode data (data groups of a folder or a UDP port).
 - `synwave-muxd`: with `reconfiguration = on` (off by default) a change of the sub-channels or services is announced in FIG 0/0, with the configuration to come sent ahead as the next one, and made without stopping.
 - `synwave-muxd`: remote control over TCP (`control_listen`, off by default; `control_token`): state, multiplex, labels, programme type, announcements, silencing a sub-channel, switching a destination, reload and reconfigure.
 - `synwave-muxd`: packet mode data (`input.N = packets`) from data groups of a folder or a UDP port, with padding and the Reed-Solomon FEC of `fec_scheme = 1`.

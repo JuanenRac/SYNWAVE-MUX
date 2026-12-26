@@ -146,6 +146,26 @@ class ChainTest(Bench):
             with self.assertRaisesRegex(chain.ConfigError, words):
                 self.config(*lines)
 
+    def test_a_packet_mode_sub_channel(self):
+        (self.folder / "multiplex.conf").write_text(MULTIPLEX + "[subchannel 7]\nbitrate_kbps = 16\n[service E1C00099]\n"
+                                                    "component = 7 packet\n", encoding="utf-8")
+        config = self.config("source.7 = packets", "packet.7.5 = dir:groups", "packet.7.6 = udp:127.0.0.1:9310")
+        text = config.mux_text(self.folder)
+        self.assertIn(f"input.7 = packets\npacket.7.5 = dir:{self.folder / 'groups'}\npacket.7.6 = udp:127.0.0.1:9310\n", text)
+        self.assertEqual(config.encoder_ids(), [])
+        self.running = chain.Chain(config)
+        self.assertEqual(self.running.statistics()["sources"],
+                         [{"subchannel": 7, "source": "external", "bitrate_kbps": 16}])
+        for lines, words in ((("source.7 = packets",), "at least one packet"),
+                             (("packet.7.5 = dir:groups",), "goes with source.7 = packets"),
+                             (("source.7 = silence", "packet.7.5 = dir:groups"), "carries packet data"),
+                             (("source.1 = packets", "packet.1.5 = dir:groups"), "needs a sub-channel with a packet"),
+                             (("source.7 = packets", "packet.7.0 = dir:groups"), "address is 1 to 1021"),
+                             (("source.7 = packets", "packet.7.5 = file:x"), "is dir:FOLDER or udp"),
+                             (("source.9 = packets", "packet.9.5 = dir:groups"), "not in the multiplex")):
+            with self.subTest(lines=lines), self.assertRaisesRegex(chain.ConfigError, words):
+                self.config(*lines)
+
     def test_check_passes_on_the_refusal_of_a_program(self):
         config = self.config("source.1 = silence")
         self.assertEqual(chain.check(config), "")

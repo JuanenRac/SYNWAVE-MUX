@@ -152,6 +152,29 @@ def external_encoders(folder: Path, options, text: str, environment: dict, decod
         print(f"sub-channel {ident}: {result['counts']['superframes']} super frames of the {name} stand-in encoder")
 
 
+def packet_mode(folder: Path, text: str) -> None:
+    """source = packets with the real multiplexer: data groups of a folder travel in a packet mode sub-channel."""
+    work = folder / "packets"
+    (work / "groups").mkdir(parents=True)
+    for name in ("chain_pad.conf", "test.mp2"):
+        shutil.copy(folder / name, work / name)
+    group = bytes(range(64))  # an MSC data group is opaque to the multiplexer
+    (work / "groups" / "one.bin").write_bytes(group)
+    multiplex = (folder / "multiplex.conf").read_text(encoding="utf-8")
+    multiplex = multiplex.replace("[service 4001]", "[subchannel 3]\nbitrate_kbps = 16\nlevel = 3\n\n[service 4001]")
+    multiplex += "\n[service E1C00099]\nlabel = Data service\nshort_label = Data\ncomponent = 3 packet\n"
+    multiplex += "\n[component E1C00099 0]\npacket_address = 6\n"
+    (work / "multiplex.conf").write_text(multiplex, encoding="utf-8")
+    (work / "chain.conf").write_text(text + "\nsource.3 = packets\npacket.3.6 = dir:groups\n", encoding="utf-8")
+    process = start(work)
+    wait_for(work, healthy, "the chain with packet data did not start")
+    time.sleep(3)
+    stop(work, process)
+    if group[:19] not in (work / "out" / "out.eti").read_bytes():
+        fail("the data group did not arrive in the packets")
+    print("packet mode: the data group of the folder is in the ETI")
+
+
 def apply_configurations(folder: Path, text: str) -> None:
     """apply_file with the real programs: a good multiplex is taken and can be undone, a bad one changes nothing."""
     work = folder / "apply"
@@ -251,6 +274,7 @@ def main() -> None:
         fail("the frames of the file source did not arrive")
 
     external_encoders(folder, options, text, environment, decoder)
+    packet_mode(folder, text)
     apply_configurations(folder, text)
 
     # A second run: the live outputs, and each program killed once.
