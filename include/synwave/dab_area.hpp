@@ -16,10 +16,14 @@
 // this project), the shared area that carries it and a SIMULATED FPGA that takes it from there and checks it. Nothing here
 // drives a device.
 //
+// Transmission modes II to IV are named in bits 8 to 10 of the flags (0 there is mode I); the FIC of mode III is 128 B.
+// While a reconfiguration is made, an entry may hold more capacity units than its data needs, and an entry of length 0 has
+// no data at all: only what the time interleaving still holds goes out in its units (EN 300 401 clause 6.5).
+//
 //   header 32 B: version(2), ensemble(1), sub-channel count N(1), CIF count(2), flags(2), generation(4), total length(4),
 //                payload length(4), reserved(4), emission time(8, units of 1/6144000 s)
 //   table  8 B x N, by start address: id(1), protection(1), start CU(2), size CU(2), length in bytes(2)
-//   FIC    96 B, then the data of the sub-channels in the order of the table, then CRC-32C of all before it (4 B)
+//   FIC    96 B (128 B in mode III), then the data of the sub-channels in the order of the table, then CRC-32C of all before it (4 B)
 
 namespace synwave::mux::dabarea {
 
@@ -27,9 +31,13 @@ constexpr std::size_t kSlotBytes = 8192;
 constexpr std::size_t kHeaderBytes = 32;
 constexpr std::size_t kEntryBytes = 8;
 constexpr std::size_t kFicBytes = 96;
-constexpr std::size_t kMaxFrameBytes = 6164;  // 64 sub-channels and 5520 bytes of data
+constexpr std::size_t kMaxFrameBytes = 6196;  // 64 sub-channels, 5520 bytes of data and the FIC of mode III
 constexpr std::uint16_t kVersion = 1;
 constexpr std::uint16_t kSubstitute = 1;  // flag: the frame stands in for a missing one
+constexpr unsigned kModeShift = 8;         // flags: transmission mode II, III or IV
+constexpr unsigned kModeMask = 7U << kModeShift;
+
+constexpr std::size_t fic_bytes(unsigned mode) { return mode == 3 ? 128 : kFicBytes; }
 constexpr std::uint8_t kFormatDabLogical = 2;
 constexpr std::uint64_t kUnitsPerFrame = 147456;  // 24 ms
 
@@ -49,7 +57,8 @@ struct SubEntry {
 struct Frame {
     unsigned ensemble = 0;
     unsigned cif_count = 0;
-    unsigned flags = 0;
+    unsigned flags = 0;  // without the bits of the mode
+    unsigned mode = 1;   // transmission mode, 1 to 4
     std::uint32_t generation = 1;
     std::uint64_t emit_time = 0;
     std::vector<SubEntry> table;
@@ -93,15 +102,15 @@ inline bool consistent(const Frame& f) {
     unsigned end = 0;
     for (const SubEntry& s : f.table) {
         if (s.id > 63 || s.protection > 0xFF || s.size_cu < 1 || s.start_cu < end || s.start_cu + s.size_cu > 864 ||
-            s.length == 0 || s.length > 0xFFFF) {
+            s.length > 0xFFFF) {
             return false;
         }
         end = s.start_cu + s.size_cu;
         bytes += s.length;
     }
-    return f.table.size() <= 64 && f.ensemble <= 4 && f.cif_count < 5000 && f.fic.size() == kFicBytes &&
-           f.payload.size() == bytes &&
-           kHeaderBytes + kEntryBytes * f.table.size() + kFicBytes + bytes + 4 <= kMaxFrameBytes;
+    return f.table.size() <= 64 && f.ensemble <= 4 && f.cif_count < 5000 && f.mode >= 1 && f.mode <= 4 &&
+           (f.flags & kModeMask) == 0 && f.fic.size() == fic_bytes(f.mode) && f.payload.size() == bytes &&
+           kHeaderBytes + kEntryBytes * f.table.size() + f.fic.size() + bytes + 4 <= kMaxFrameBytes;
 }
 
 // An empty result when the frame is not consistent.
@@ -109,14 +118,14 @@ inline Bytes write_frame(const Frame& f) {
     if (!consistent(f)) {
         return {};
     }
-    const std::size_t total = kHeaderBytes + kEntryBytes * f.table.size() + kFicBytes + f.payload.size() + 4;
+    const std::size_t total = kHeaderBytes + kEntryBytes * f.table.size() + f.fic.size() + f.payload.size() + 4;
     Bytes out;
     out.reserve(total);
     detail::put(out, kVersion, 2);
     detail::put(out, f.ensemble, 1);
     detail::put(out, f.table.size(), 1);
     detail::put(out, f.cif_count, 2);
-    detail::put(out, f.flags, 2);
+    detail::put(out, f.flags | (f.mode == 1 ? 0U : f.mode << kModeShift), 2);
     detail::put(out, f.generation, 4);
     detail::put(out, total, 4);
     detail::put(out, f.payload.size(), 4);
@@ -145,11 +154,18 @@ inline bool read_frame(const Bytes& in, Frame& out) {
     f.ensemble = in[2];
     const std::size_t count = in[3];
     f.cif_count = static_cast<unsigned>(detail::get(in.data() + 4, 2));
-    f.flags = static_cast<unsigned>(detail::get(in.data() + 6, 2));
+    const unsigned flags = static_cast<unsigned>(detail::get(in.data() + 6, 2));
+    const unsigned mode = (flags & kModeMask) >> kModeShift;
+    if (mode == 1 || mode > 4) {
+        return false;
+    }
+    f.flags = flags & ~kModeMask;
+    f.mode = mode == 0 ? 1U : mode;
+    const std::size_t fic = fic_bytes(f.mode);
     f.generation = static_cast<std::uint32_t>(detail::get(in.data() + 8, 4));
     const std::size_t payload = static_cast<std::size_t>(detail::get(in.data() + 16, 4));
     f.emit_time = detail::get(in.data() + 24, 8);
-    if (count > 64 || kHeaderBytes + kEntryBytes * count + kFicBytes + payload + 4 != in.size()) {
+    if (count > 64 || kHeaderBytes + kEntryBytes * count + fic + payload + 4 != in.size()) {
         return false;
     }
     const std::uint8_t* at = in.data() + kHeaderBytes;
@@ -157,8 +173,8 @@ inline bool read_frame(const Bytes& in, Frame& out) {
         f.table.push_back({at[0], at[1], static_cast<unsigned>(detail::get(at + 2, 2)),
                            static_cast<unsigned>(detail::get(at + 4, 2)), static_cast<unsigned>(detail::get(at + 6, 2))});
     }
-    f.fic.assign(at, at + kFicBytes);
-    f.payload.assign(at + kFicBytes, at + kFicBytes + payload);
+    f.fic.assign(at, at + fic);
+    f.payload.assign(at + fic, at + fic + payload);
     if (!consistent(f)) {
         return false;
     }

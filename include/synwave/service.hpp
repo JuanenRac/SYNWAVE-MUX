@@ -125,6 +125,13 @@ inline bool endpoint(std::string_view text, Endpoint& out) {
     return udp::detail::endpoint(out.address, out.port, ignored);
 }
 
+// An input: also "[IPv6]:port" and, for datagrams, a multicast group to join (see udp::Address).
+inline bool input_endpoint(std::string_view text, Endpoint& out, bool datagrams) {
+    udp::Address found;
+    return udp::split_endpoint(text, out.address, out.port) && udp::resolve(out.address, out.port, found) &&
+           (datagrams || !found.multicast);
+}
+
 }  // namespace detail
 
 // Reads "key = value" lines ('#' starts a comment line). An empty string on success; otherwise `config` is left unchanged
@@ -169,13 +176,13 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
                 spec.path = value.substr(5);
             } else if (value.rfind("tcp:", 0) == 0) {
                 spec.kind = InputKind::Tcp;
-                ok = ok && detail::endpoint(std::string_view(value).substr(4), spec.endpoint);
+                ok = ok && detail::input_endpoint(std::string_view(value).substr(4), spec.endpoint, false);
             } else if (value.rfind("udp:", 0) == 0) {
                 spec.kind = InputKind::Udp;
-                ok = ok && detail::endpoint(std::string_view(value).substr(4), spec.endpoint);
+                ok = ok && detail::input_endpoint(std::string_view(value).substr(4), spec.endpoint, true);
             } else if (value.rfind("zmq:", 0) == 0) {
                 spec.kind = InputKind::Zmq;
-                ok = ok && detail::endpoint(std::string_view(value).substr(4), spec.endpoint);
+                ok = ok && detail::input_endpoint(std::string_view(value).substr(4), spec.endpoint, false);
             } else if (value == "packets") {
                 spec.kind = InputKind::Packets;
             } else {
@@ -188,7 +195,7 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
             Endpoint e;
             ok = synwave::mux::detail::to_unsigned(std::string_view(key).substr(7), 10, whole) && whole <= 63 &&
                  second_paths.count(static_cast<unsigned>(whole)) == 0 && value.rfind("udp:", 0) == 0 &&
-                 detail::endpoint(std::string_view(value).substr(4), e);
+                 detail::input_endpoint(std::string_view(value).substr(4), e, true);
             if (ok) {
                 second_paths[static_cast<unsigned>(whole)] = e;
             }
@@ -216,7 +223,7 @@ inline std::string parse_service_config(std::string_view text, ServiceConfig& co
                 p.folder = true;
                 p.path = value.substr(4);
             } else {
-                ok = ok && value.rfind("udp:", 0) == 0 && detail::endpoint(std::string_view(value).substr(4), p.endpoint);
+                ok = ok && value.rfind("udp:", 0) == 0 && detail::input_endpoint(std::string_view(value).substr(4), p.endpoint, true);
             }
             for (const PacketSpec& other : c.packets) {
                 ok = ok && (other.subchannel != p.subchannel || other.address != p.address);

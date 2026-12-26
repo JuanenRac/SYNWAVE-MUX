@@ -7,7 +7,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #ifdef _WIN32
@@ -18,6 +21,7 @@
 #include <ws2tcpip.h>
 #else
 #include <arpa/inet.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -28,7 +32,7 @@
 
 namespace synwave::mux::udp {
 
-// IPv4 datagrams, for the EDI output and its tests. The sender opens a socket only when the settings turn sending on; the
+// IPv4 datagrams, for the EDI output and its tests; the inputs also take IPv6 and join multicast groups (Address). The sender opens a socket only when the settings turn sending on; the
 // receiver only when open() is called, and it listens on the loopback address unless told otherwise.
 
 #ifdef _WIN32
@@ -70,6 +74,107 @@ inline bool endpoint(const std::string& address, std::uint32_t port, sockaddr_in
 }
 
 }  // namespace detail
+
+// The address of an input: numeric IPv4 or IPv6, with port. A multicast address may name the interface that joins the
+// group: "239.1.2.3@192.168.1.5" (the address of the interface) and "ff15::1%eth0" (its name or number; a number only on
+// Windows). The same "%" gives the interface of a link-local IPv6 address.
+struct Address {
+    sockaddr_storage store{};
+    socklen_t length = 0;
+    bool multicast = false;
+    in_addr interface4{};  // any, unless written
+    unsigned interface6 = 0;
+
+    int family() const { return store.ss_family; }
+    const sockaddr* get() const { return reinterpret_cast<const sockaddr*>(&store); }
+};
+
+inline bool resolve(const std::string& text, std::uint32_t port, Address& out) {
+    if (port > 65535) {
+        return false;
+    }
+    Address a;
+    if (text.find(':') == std::string::npos) {  // IPv4
+        const std::size_t at = text.find('@');
+        const std::string host = text.substr(0, at);
+        sockaddr_in v4{};
+        v4.sin_family = AF_INET;
+        v4.sin_port = htons(static_cast<std::uint16_t>(port));
+        if (inet_pton(AF_INET, host.c_str(), &v4.sin_addr) != 1) {
+            return false;
+        }
+        a.multicast = (ntohl(v4.sin_addr.s_addr) >> 28) == 0xEU;
+        if (at != std::string::npos && (!a.multicast || inet_pton(AF_INET, text.c_str() + at + 1, &a.interface4) != 1)) {
+            return false;
+        }
+        std::memcpy(&a.store, &v4, sizeof(v4));
+        a.length = sizeof(v4);
+    } else {
+        const std::size_t percent = text.find('%');
+        const std::string host = text.substr(0, percent);
+        sockaddr_in6 v6{};
+        v6.sin6_family = AF_INET6;
+        v6.sin6_port = htons(static_cast<std::uint16_t>(port));
+        if (inet_pton(AF_INET6, host.c_str(), &v6.sin6_addr) != 1) {
+            return false;
+        }
+        a.multicast = v6.sin6_addr.s6_addr[0] == 0xFF;
+        if (percent != std::string::npos) {
+            const std::string name = text.substr(percent + 1);
+            if (name.empty()) {
+                return false;
+            }
+            char* end = nullptr;
+            unsigned long index = std::strtoul(name.c_str(), &end, 10);
+            if (*end != '\0') {
+#ifdef _WIN32
+                return false;
+#else
+                index = if_nametoindex(name.c_str());
+#endif
+            }
+            if (index == 0 || index > 0xFFFFFFFFUL) {
+                return false;
+            }
+            a.interface6 = static_cast<unsigned>(index);
+            v6.sin6_scope_id = a.interface6;
+        }
+        std::memcpy(&a.store, &v6, sizeof(v6));
+        a.length = sizeof(v6);
+    }
+    out = a;
+    return true;
+}
+
+// Splits "ADDRESS:PORT" of an input; an IPv6 address is written in brackets, "[::1]:12000".
+inline bool split_endpoint(std::string_view text, std::string& address, std::uint32_t& port) {
+    const std::size_t colon = text.rfind(':');
+    if (colon == std::string_view::npos || colon == 0 || colon + 1 == text.size() || text.size() - colon > 6) {
+        return false;
+    }
+    std::uint32_t number = 0;
+    for (std::size_t i = colon + 1; i < text.size(); ++i) {
+        if (text[i] < '0' || text[i] > '9') {
+            return false;
+        }
+        number = number * 10 + static_cast<std::uint32_t>(text[i] - '0');
+    }
+    std::string_view host = text.substr(0, colon);
+    const bool bracketed = host.size() > 2 && host.front() == '[' && host.back() == ']';
+    if (bracketed) {
+        host = host.substr(1, host.size() - 2);
+    }
+    if (number > 65535 || bracketed != (host.find(':') != std::string_view::npos) ||
+        host.find_first_of("[]") != std::string_view::npos) {
+        return false;
+    }
+    address = std::string(host);
+    port = number;
+    return true;
+}
+
+// "239.1.2.3@192.168.1.5" and "ff15::1%2" without the interface.
+inline std::string bare_address(const std::string& address) { return address.substr(0, address.find_first_of("@%")); }
 
 class Sender {
 public:
