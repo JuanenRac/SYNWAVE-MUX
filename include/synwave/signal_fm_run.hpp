@@ -38,6 +38,8 @@ struct Settings {
     bool loop = false;
     double max_output_mb = 256.0;
     double source_drift_ppm = 0.0;  // simulated error of the clock of the source
+    std::string processor_file;     // station settings of the audio processor; empty for the defaults
+    std::string preset_file;        // its sound; empty for the neutral preset
 };
 
 // "key = value" lines over the defaults; '#' starts a comment line. Empty on success.
@@ -72,6 +74,12 @@ inline std::string parse_settings(std::string_view text, Settings& settings) {
             ok = detail::to_double(value, s.engine.buffer_ms);
         } else if (key == "mpx_power_control") {
             ok = detail::to_bool(value, s.engine.mpx_power_control);
+        } else if (key == "audio_processor") {
+            ok = detail::to_bool(value, s.engine.audio_processor);
+        } else if (key == "processor_file") {
+            s.processor_file = std::string(value);
+        } else if (key == "preset_file") {
+            s.preset_file = std::string(value);
         } else if (key == "mpx_config") {
             s.mpx_config = std::string(value);
         } else if (key == "loop") {
@@ -192,6 +200,9 @@ struct Report {
     double mpx_gain_db = 0.0;
     bool drift_alarm = false;
     bool complete = false;  // the chain ended with its END block
+    bool processed = false;  // the audio went through the multiband processor, which gives the two below
+    double processor_latency_ms = 0.0;
+    encoder::ProcessorMeters processor;
 };
 
 // Runs the engine and the simulated FPGA in steps of 5 ms of virtual time. The source gives audio at its own rate (with
@@ -262,6 +273,9 @@ inline Report run(const Settings& settings, const MpxConfig& mpx, const Audio& a
     report.mpx_power_dbr = engine.mpx_power_dbr();
     report.mpx_gain_db = engine.mpx_gain_db();
     report.drift_alarm = engine.drift_alarm();
+    report.processed = engine.processing();
+    report.processor_latency_ms = engine.processor_latency_ms();
+    report.processor = engine.processor_meters();
     report.complete = stopping && engine.state() == EngineState::Idle && fpga.state() == ChannelState::Off;
     return report;
 }
@@ -297,6 +311,45 @@ inline std::string read_file(const std::filesystem::path& path, std::size_t limi
     std::ifstream in(path, std::ios::binary);
     in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size()));
     return in ? std::string() : "cannot read " + path.string();
+}
+
+// The meters of the audio processor as fields of the last line of a run.
+inline std::string processor_fields(double latency_ms, const encoder::ProcessorMeters& m) {
+    char text[512];
+    std::snprintf(text, sizeof(text),
+                  " processor=1 latency_ms=%.2f input_peak=%.3f output_peak=%.3f agc_gain_db=%.1f"
+                  " band_agc_gain_db=%.1f/%.1f/%.1f/%.1f/%.1f band_reduction_db=%.1f/%.1f/%.1f/%.1f/%.1f"
+                  " hf_reduction_db=%.1f clip_percent=%.2f bad_samples=%llu",
+                  latency_ms, m.input_peak, m.output_peak, m.agc_gain_db, m.band_agc_gain_db[0], m.band_agc_gain_db[1],
+                  m.band_agc_gain_db[2], m.band_agc_gain_db[3], m.band_agc_gain_db[4], m.band_reduction_db[0],
+                  m.band_reduction_db[1], m.band_reduction_db[2], m.band_reduction_db[3], m.band_reduction_db[4], m.hf_reduction_db,
+                  m.clip_percent, m.bad_samples);
+    return text;
+}
+
+// Reads the two files of the audio processor, named from the folder of the settings file. They are checked whether or not
+// the processor is on. Empty on success.
+inline std::string load_processor(const std::string& config_path, Settings& settings) {
+    const std::filesystem::path folder = std::filesystem::path(config_path).parent_path();
+    std::vector<std::uint8_t> bytes;
+    const auto text = [&bytes] { return std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()); };
+    for (const bool station : {true, false}) {
+        const std::string& name = station ? settings.processor_file : settings.preset_file;
+        if (name.empty()) {
+            continue;
+        }
+        const std::filesystem::path path = folder / name;
+        std::string problem = read_file(path, 65536, bytes);
+        if (!problem.empty()) {
+            return problem;
+        }
+        problem = station ? encoder::parse_station(text(), settings.engine.station)
+                          : encoder::parse_preset(text(), settings.engine.preset);
+        if (!problem.empty()) {
+            return path.string() + ": " + problem;
+        }
+    }
+    return std::string();
 }
 
 // The command line tool: 0 on success, 1 when the run failed, 2 on a usage or settings error.
@@ -346,6 +399,10 @@ inline int main_program(const std::vector<std::string>& arguments) {
     problem = parse_settings(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), settings);
     if (!problem.empty()) {
         return fail(config_path + ": " + problem);
+    }
+    problem = load_processor(config_path, settings);
+    if (!problem.empty()) {
+        return fail(problem);
     }
     MpxConfig mpx;
     if (!settings.mpx_config.empty()) {
@@ -397,11 +454,12 @@ inline int main_program(const std::vector<std::string>& arguments) {
     });
     out.flush();
     std::printf("simulated=1 blocks=%llu underruns=%llu late=%u empty=%u errors=%u restarts=%llu ceiling_hits=%llu "
-                "peak_deviation_hz=%.0f trim_ppm=%.1f drift_alarm=%d mpx_power_dbr=%.1f mpx_gain_db=%.1f\n",
+                "peak_deviation_hz=%.0f trim_ppm=%.1f drift_alarm=%d mpx_power_dbr=%.1f mpx_gain_db=%.1f%s\n",
                 static_cast<unsigned long long>(report.blocks), static_cast<unsigned long long>(report.underruns), report.late,
                 report.empty, report.errors, static_cast<unsigned long long>(report.restarts),
                 static_cast<unsigned long long>(report.ceiling_hits), report.peak_deviation_hz, report.trim_ppm,
-                report.drift_alarm ? 1 : 0, report.mpx_power_dbr, report.mpx_gain_db);
+                report.drift_alarm ? 1 : 0, report.mpx_power_dbr, report.mpx_gain_db,
+                report.processed ? processor_fields(report.processor_latency_ms, report.processor).c_str() : "");
     if (!out || !report.complete || report.errors != 0) {
         std::fprintf(stderr, "synwave-signal-fm: the run did not finish cleanly\n");
         return 1;

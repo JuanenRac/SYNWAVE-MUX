@@ -16,7 +16,7 @@ FM only, one carrier, no power amplifier. SYNWAVE-MUX builds the FM composite (M
 
 ## FM signal engine
 
-`synwave-signal-fm` turns a WAV file into blocks of 5 ms of FM composite: an asynchronous resampler that follows the clock of the source, pre-emphasis, a 15 kHz limit, the pilot and RDS. The blocks cross a shared memory area to a **simulated** FPGA on a virtual clock and end in a file marked as simulated. The multiband processor of SYNWAVE-ENCODER is not connected. Nothing is transmitted; see `docs/RUNNING.md`.
+`synwave-signal-fm` turns a WAV file into blocks of 5 ms of FM composite: an asynchronous resampler that follows the clock of the source, pre-emphasis, a 15 kHz limit, the pilot and RDS. The blocks cross a shared memory area to a **simulated** FPGA on a virtual clock and end in a file marked as simulated. The multiband processor of SYNWAVE-ENCODER can be put in the path (`audio_processor`, off by default). Nothing is transmitted; see `docs/RUNNING.md`.
 
 ## EDI input
 

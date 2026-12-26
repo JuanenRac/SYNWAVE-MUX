@@ -71,7 +71,7 @@ Solo FM, una portadora, sin amplificador de potencia. SYNWAVE-MUX construye el c
 
 ### Motor de señal FM
 
-`synwave-signal-fm` convierte un fichero WAV en bloques de 5 ms del compuesto FM: un remuestreador asíncrono que sigue el reloj de la fuente, preénfasis, un límite de 15 kHz, el piloto y RDS. Los bloques cruzan un área de memoria compartida hasta una FPGA **simulada** con reloj virtual y terminan en un fichero marcado como simulado. El procesador multibanda de SYNWAVE-ENCODER no está conectado. No se emite nada; véase `docs/RUNNING.md`.
+`synwave-signal-fm` convierte un fichero WAV en bloques de 5 ms del compuesto FM: un remuestreador asíncrono que sigue el reloj de la fuente, preénfasis, un límite de 15 kHz, el piloto y RDS. Los bloques cruzan un área de memoria compartida hasta una FPGA **simulada** con reloj virtual y terminan en un fichero marcado como simulado. El procesador multibanda de SYNWAVE-ENCODER puede intercalarse en el camino (`audio_processor`, apagado por defecto). No se emite nada; véase `docs/RUNNING.md`.
 
 ### Entrada EDI
 

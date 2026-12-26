@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,14 +19,16 @@
 #include "synwave/async_resampler.hpp"
 #include "synwave/drift_loop.hpp"
 #include "synwave/fm_area.hpp"
+#include "synwave/fm_processor.hpp"
 #include "synwave/mpx.hpp"
 #include "synwave/mpx_power.hpp"
 
 // FM signal engine: stereo audio at the rate of its source in, blocks of 5 ms of composite (MPX) out through the shared
 // area. Stages: asynchronous resampling to 48 kHz, gain, pre-emphasis and a ceiling, a 15 kHz low-pass with the change to
 // 192 kHz, the composite with pilot and RDS, and scaling to 32 bits. The power of the composite is measured (ITU-R BS.412)
-// and, only when turned on, the gain of the audio keeps it at or below 0 dBr; the pilot and RDS are never scaled. The multiband processor of SYNWAVE-ENCODER is not
-// part of it. It does not arm anything, knows no RF power or frequency and talks to no hardware.
+// and, only when turned on, the gain of the audio keeps it at or below 0 dBr; the pilot and RDS are never scaled.
+// With audio_processor (off unless asked for) the multiband processor of SYNWAVE-ENCODER takes the place of the stages from
+// pre-emphasis to the change to 192 kHz. It does not arm anything, knows no RF power or frequency and talks to no hardware.
 
 namespace synwave::mux {
 
@@ -34,6 +37,9 @@ struct SignalFmConfig {
     double input_gain_db = 0.0;
     double buffer_ms = 20.0;       // level the input buffer is held at
     bool mpx_power_control = false;  // keeps the multiplex power at or below 0 dBr with the gain of the audio
+    bool audio_processor = false;    // the multiband processor between the input gain and the composite
+    encoder::ProcessorStation station;  // of the processor; its pre-emphasis is always preemphasis_us above
+    encoder::ProcessorPreset preset;    // its sound
 };
 
 constexpr double kMinBufferMs = 10.0;
@@ -48,6 +54,15 @@ inline std::string validate(const SignalFmConfig& c) {
     }
     if (!(c.buffer_ms >= kMinBufferMs && c.buffer_ms <= kMaxBufferMs)) {
         return "buffer_ms must be between 10 and 500";
+    }
+    if (c.audio_processor) {
+        std::string problem = encoder::validate(c.station);
+        if (problem.empty()) {
+            problem = encoder::validate(c.preset);
+        }
+        if (!problem.empty()) {
+            return "audio processor: " + problem;
+        }
     }
     return std::string();
 }
@@ -89,6 +104,7 @@ public:
         }
         const std::array<float, 2 * AsyncResampler::kHalf> silence{};
         to_mpx_.push(silence.data(), AsyncResampler::kHalf);  // the look-ahead of the second filter
+        new_processor();
     }
 
     // Audio from a bank of inputs instead of push_audio(). The bank follows the clock of its sources itself. It must
@@ -103,6 +119,7 @@ public:
             held_ = false;
             restarts_.clear();
             preroll_since_known_ = false;
+            new_processor();  // nothing of the audio before is left in its delay lines
             set_state(EngineState::Preroll);
         }
     }
@@ -166,6 +183,11 @@ public:
     double peak_deviation_hz() const { return peak_deviation_hz_; }
     double mpx_power_dbr() const { return power_.power_dbr(); }          // over the last 60 s; -120 before 100 ms
     double mpx_gain_db() const { return power_control_.gain_db(); }      // of the audio; 0 while the control is off
+    bool processing() const { return processor_.has_value(); }
+    double processor_latency_ms() const { return processor_ ? processor_->latency_ms() : 0.0; }
+    // The meters of the audio processor over the run: the largest peaks, reductions and share of clipped samples, and the
+    // gains of the level controls as they were last read. All zero while it is off or before 100 ms of audio.
+    const encoder::ProcessorMeters& processor_meters() const { return meters_; }
 
     // New RDS content without moving the pilot phase.
     std::string update_rds(const MpxConfig& content) { return mpx_.update_rds(content); }
@@ -186,6 +208,33 @@ private:
             throw std::invalid_argument(problem);
         }
         return config;
+    }
+
+    void new_processor() {
+        if (!config_.audio_processor) {
+            return;
+        }
+        encoder::ProcessorStation station = config_.station;
+        station.preemphasis_us = config_.preemphasis_us;
+        bad_before_ = meters_.bad_samples;
+        processor_.emplace(station, config_.preset);
+        processed_.reserve(2 * kFmBlockSamples);
+    }
+
+    void read_meters() {
+        encoder::ProcessorMeters now;
+        if (!processor_->take_meters(now)) {
+            return;
+        }
+        now.input_peak = std::max(now.input_peak, meters_.input_peak);
+        now.output_peak = std::max(now.output_peak, meters_.output_peak);
+        now.hf_reduction_db = std::max(now.hf_reduction_db, meters_.hf_reduction_db);
+        now.clip_percent = std::max(now.clip_percent, meters_.clip_percent);
+        for (std::size_t b = 0; b < encoder::kBands; ++b) {
+            now.band_reduction_db[b] = std::max(now.band_reduction_db[b], meters_.band_reduction_db[b]);
+        }
+        now.bad_samples += bad_before_;
+        meters_ = now;
     }
 
     static std::size_t capacity(double source_rate_hz) {
@@ -221,6 +270,31 @@ private:
         }
     }
 
+    // The level of sample n of a block of `length` samples: 1, or a ramp to 0 over the blocks of a stop.
+    double fade_at(std::size_t n, std::size_t length) const {
+        if (state_ != EngineState::Stopping) {
+            return 1.0;
+        }
+        const double done = static_cast<double>((kStopBlocks - stop_blocks_) * static_cast<int>(length) + static_cast<int>(n));
+        return 1.0 - done / static_cast<double>(kStopBlocks * static_cast<int>(length) - 1);
+    }
+
+    // 5 ms through the processor: 48 kHz in, 192 kHz with pre-emphasis and under its ceiling out. The fade of a stop is
+    // applied to what comes out, so that the level controls do not work against it.
+    void process_block(std::array<float, 2 * kAudioBlock>& audio, std::array<float, 2 * kFmBlockSamples>& wide) {
+        for (float& v : audio) {
+            v = static_cast<float>(static_cast<double>(v) * gain_);  // the processor counts and silences what is not a number
+        }
+        processed_.clear();
+        processor_->process(audio.data(), audio.size(), processed_);
+        for (std::size_t n = 0; n < kFmBlockSamples; ++n) {
+            const float fade = static_cast<float>(fade_at(n, kFmBlockSamples));
+            wide[2 * n] = processed_[2 * n] * fade;
+            wide[2 * n + 1] = processed_[2 * n + 1] * fade;
+        }
+        read_meters();
+    }
+
     void make_block() {
         std::array<float, 2 * kAudioBlock> audio{};
         if (feed_ != nullptr) {
@@ -228,27 +302,27 @@ private:
         } else if (to_audio_.read(audio.data(), kAudioBlock) < kAudioBlock && state_ == EngineState::Run) {
             ++underruns_;  // the rest stays silent
         }
-        for (std::size_t n = 0; n < kAudioBlock; ++n) {
-            double fade = 1.0;
-            if (state_ == EngineState::Stopping) {
-                const double done = static_cast<double>((kStopBlocks - stop_blocks_) * static_cast<int>(kAudioBlock) + static_cast<int>(n));
-                fade = 1.0 - done / static_cast<double>(kStopBlocks * static_cast<int>(kAudioBlock) - 1);
-            }
-            for (std::size_t c = 0; c < 2; ++c) {
-                const double raw = static_cast<double>(audio[2 * n + c]);
-                const double x = std::isfinite(raw) ? raw * gain_ : 0.0;
-                double y = (x - emphasis_ * previous_[c]) / (1.0 - emphasis_);
-                previous_[c] = x;
-                if (std::fabs(y) > 1.0) {
-                    ++ceiling_hits_;
-                    y = y > 0.0 ? 1.0 : -1.0;
-                }
-                audio[2 * n + c] = static_cast<float>(y * fade);
-            }
-        }
-        to_mpx_.push(audio.data(), kAudioBlock);
         std::array<float, 2 * kFmBlockSamples> wide{};
-        to_mpx_.read(wide.data(), kFmBlockSamples);
+        if (processor_) {
+            process_block(audio, wide);
+        } else {
+            for (std::size_t n = 0; n < kAudioBlock; ++n) {
+                const double fade = fade_at(n, kAudioBlock);
+                for (std::size_t c = 0; c < 2; ++c) {
+                    const double raw = static_cast<double>(audio[2 * n + c]);
+                    const double x = std::isfinite(raw) ? raw * gain_ : 0.0;
+                    double y = (x - emphasis_ * previous_[c]) / (1.0 - emphasis_);
+                    previous_[c] = x;
+                    if (std::fabs(y) > 1.0) {
+                        ++ceiling_hits_;
+                        y = y > 0.0 ? 1.0 : -1.0;
+                    }
+                    audio[2 * n + c] = static_cast<float>(y * fade);
+                }
+            }
+            to_mpx_.push(audio.data(), kAudioBlock);
+            to_mpx_.read(wide.data(), kFmBlockSamples);
+        }
 
         std::array<std::int32_t, kFmBlockSamples> block{};
         const double scale = mpx_.config().max_deviation_hz / kFullScaleDeviationHz * 2147483648.0;
@@ -296,6 +370,10 @@ private:
     DriftLoop loop_;
     media::MpxPowerMeter power_;
     media::MpxPowerControl power_control_;
+    std::optional<encoder::FmProcessor> processor_;
+    std::vector<float> processed_;
+    encoder::ProcessorMeters meters_;
+    unsigned long long bad_before_ = 0;  // non-finite samples counted by the processors of earlier starts
     EngineState state_ = EngineState::Idle;
     std::deque<std::uint64_t> restarts_;
     std::array<double, 2> previous_{};

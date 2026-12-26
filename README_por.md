@@ -71,7 +71,7 @@ O `MpxEncoder` produz uma amostra do composto por cada par de amostras esquerda/
 
 ### Motor de sinal FM
 
-O `synwave-signal-fm` transforma um ficheiro WAV em blocos de 5 ms do composto FM: um reamostrador assíncrono que acompanha o relógio da fonte, pré-ênfase, um limite de 15 kHz, o piloto e RDS. Os blocos atravessam uma área de memória partilhada até uma FPGA **simulada** com relógio virtual e terminam num ficheiro marcado como simulado. O processador multibanda do SYNWAVE-ENCODER não está ligado. Nada é transmitido; ver `docs/RUNNING.md`.
+O `synwave-signal-fm` transforma um ficheiro WAV em blocos de 5 ms do composto FM: um reamostrador assíncrono que acompanha o relógio da fonte, pré-ênfase, um limite de 15 kHz, o piloto e RDS. Os blocos atravessam uma área de memória partilhada até uma FPGA **simulada** com relógio virtual e terminam num ficheiro marcado como simulado. O processador multibanda do SYNWAVE-ENCODER pode ser intercalado no caminho (`audio_processor`, desligado por predefinição). Nada é transmitido; ver `docs/RUNNING.md`.
 
 ### Entrada EDI
 

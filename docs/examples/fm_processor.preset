@@ -1,0 +1,38 @@
+# =============================================================================
+# SYNWAVE - docs/examples/fm_processor.preset
+# Copyright (C) 2026 JuanenRac (Electro Hobby 3D) <electrohobby3d@gmail.com>
+# GPL-3.0-or-later - see LICENSE
+# =============================================================================
+# Sound of the audio processor: the neutral preset, a starting point for listening, not a proven value. Every setting
+# below must be present; the switches and the band AGC at the end may be left out.
+preset_format = 1
+name = neutral
+version = 1
+
+input_gain_db = 0
+low_cut_hz = 30
+phase_rotator = true
+agc_enabled = true
+agc_target_dbfs = -18
+agc_up_db_per_s = 1
+agc_down_db_per_s = 3
+agc_range_db = 12
+agc_gate_dbfs = -45
+crossover_hz = 120, 500, 2000, 6000
+ratio = 3
+threshold_db = -18, -18, -18, -18, -18
+attack_ms = 30, 17, 10, 5, 3
+release_ms = 400, 250, 160, 110, 80
+band_ceiling_db = 0, 0, 0, 0, 0
+band_gain_db = 0, 0, 0, 0, 0
+drive_db = 0
+
+# Switches of the bands (on by default) and a slow level control for each band (off by default).
+multiband_compressor = on
+band_limiters = on
+band_agc = off
+band_agc_target_dbfs = -24, -24, -24, -24, -24
+band_agc_up_db_per_s = 0.5
+band_agc_down_db_per_s = 2
+band_agc_range_db = 6
+band_agc_gate_dbfs = -50
