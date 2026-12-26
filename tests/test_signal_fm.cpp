@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -87,9 +88,99 @@ std::vector<std::uint8_t> wav16(const fmrun::Audio& audio) {
     return out;
 }
 
+fmrun::Audio noise(double seconds, unsigned seed) {
+    fmrun::Audio audio;
+    audio.rate_hz = 48000.0;
+    audio.stereo.resize(static_cast<std::size_t>(48000.0 * seconds) * 2);
+    std::mt19937 random(seed);
+    std::uniform_real_distribution<float> uniform(-1.0F, 1.0F);
+    for (float& v : audio.stereo) {
+        v = uniform(random);
+    }
+    return audio;
+}
+
+int audio_processor() {
+    CHECK(!fmrun::Settings().engine.audio_processor);
+    MpxConfig mpx;
+
+    // Off, the settings of the processor change nothing.
+    fmrun::Settings plain;
+    fmrun::Settings unused;
+    unused.engine.preset.drive_db = 9.0;
+    const fmrun::Audio programme = noise(0.3, 7);
+    const Output without = render(plain, mpx, programme, 0.0);
+    CHECK(without.composite == render(unused, mpx, programme, 0.0).composite);
+    CHECK(!without.report.processed);
+
+    // On: the pilot is as it was, and the pre-emphasis is the one of the engine settings.
+    fmrun::Settings on;
+    on.engine.audio_processor = true;
+    on.engine.preset.phase_rotator = false;
+    on.engine.preset.agc_enabled = false;
+    on.engine.preset.multiband_compressor = false;
+    fmrun::Settings off_emphasis = on;
+    off_emphasis.engine.preemphasis_us = 0.0;
+    fmrun::Settings americas = on;
+    americas.engine.preemphasis_us = 75.0;
+    const fmrun::Audio high = tone(48000.0, 0.6, 0.05, 0.05, 10000.0);
+    const std::size_t from = 2 * test::kWindow;
+    const double flat = level(render(off_emphasis, mpx, high, 0.0).composite, from, 10000.0);
+    const Output europe = render(on, mpx, high, 0.0);
+    const double lift_50 = test::decibels(level(europe.composite, from, 10000.0) / flat);
+    const double lift_75 = test::decibels(level(render(americas, mpx, high, 0.0).composite, from, 10000.0) / flat);
+    CHECK(lift_50 > 9.0 && lift_50 < 12.0);
+    CHECK(lift_75 > 12.5 && lift_75 < 15.0);
+    CHECK(std::fabs(level(europe.composite, from, 19000.0) - 0.09) < 0.001);
+    CHECK(europe.report.processed && europe.report.complete && europe.report.errors == 0);
+    CHECK(europe.report.processor_latency_ms > 1.0 && europe.report.processor_latency_ms < 20.0);
+    CHECK(europe.report.processor.input_peak > 0.04 && europe.report.processor.output_peak > 0.1);
+
+    // Loud noise, driven hard: audio and pilot stay under full deviation, the meters move and a run repeats exactly.
+    fmrun::Settings loud;
+    loud.engine.audio_processor = true;
+    loud.engine.preset.drive_db = 12.0;
+    loud.engine.preset.band_agc = true;
+    loud.engine.preset.band_agc_down_db_per_s = 20.0;
+    const fmrun::Audio wall = noise(1.0, 11);
+    const Output first = render(loud, mpx, wall, 0.0);
+    double peak = 0.0;
+    for (const double v : first.composite) {
+        peak = std::max(peak, std::fabs(v));
+    }
+    CHECK(peak <= mpx.audio_level + mpx.pilot_level + 1e-6 && peak > 0.5);
+    CHECK(first.report.processor.clip_percent > 0.0 && first.report.processor.band_reduction_db[4] > 0.0);
+    CHECK(first.report.processor.band_agc_gain_db[4] < -1.0);
+    CHECK(first.report.ceiling_hits == 0 && first.report.underruns <= 1);
+    CHECK(render(loud, mpx, wall, 0.0).composite == first.composite);
+    const std::string fields = fmrun::processor_fields(first.report.processor_latency_ms, first.report.processor);
+    CHECK(fields.find(" processor=1 ") == 0 && fields.find("band_reduction_db=") != std::string::npos);
+
+    // The settings file and the two files it names.
+    fmrun::Settings read;
+    CHECK(fmrun::parse_settings("audio_processor = true\nprocessor_file = fm_processor.conf\npreset_file = fm_processor.preset\n",
+                                read)
+              .empty());
+    CHECK(read.engine.audio_processor);
+    const std::string examples = SYNWAVE_MUX_EXAMPLES;
+    CHECK(fmrun::load_processor(examples + "/signal_fm.conf", read).empty());
+    CHECK(read.engine.preset.name == "neutral" && !read.engine.preset.band_agc);
+    fmrun::Settings missing;
+    missing.preset_file = "no_such.preset";
+    CHECK(!fmrun::load_processor(examples + "/signal_fm.conf", missing).empty());
+    fmrun::Settings wrong;
+    wrong.preset_file = "fm_processor.conf";
+    CHECK(!fmrun::load_processor(examples + "/signal_fm.conf", wrong).empty());
+    CHECK(!fmrun::parse_settings("audio_processor = perhaps\n", read).empty());
+    return 0;
+}
+
 }  // namespace
 
 int main() {
+    if (audio_processor() != 0) {
+        return 1;
+    }
     fmrun::Settings flat;
     flat.engine.preemphasis_us = 0.0;
     MpxConfig mpx;

@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `synwave-signal-fm`: the multiband FM audio processor of SYNWAVE-ENCODER can take the place of the pre-emphasis and ceiling stages (`audio_processor`, off by default), with its station settings and sound in `processor_file` and `preset_file` and its meters in the last line of a run.
+
 ## [0.1.1] - Third party encoders, delivery options, DAB modes and remote orders
 
 ### Added

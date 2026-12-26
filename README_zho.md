@@ -71,7 +71,7 @@ SYNWAVE 是一个数字 FM（87-108 MHz）与 DAB（174-230 MHz）发射机/激�
 
 ### FM 信号引擎
 
-`synwave-signal-fm` 将 WAV 文件转换为每块 5 ms 的 FM 复合信号：跟随信号源时钟的异步重采样器、预加重、15 kHz 限带、导频和 RDS。数据块经共享内存区送到使用虚拟时钟的**模拟** FPGA，最后写入标明为模拟数据的文件。SYNWAVE-ENCODER 的多频段处理器尚未接入。不进行任何发射；见 `docs/RUNNING.md`。
+`synwave-signal-fm` 将 WAV 文件转换为每块 5 ms 的 FM 复合信号：跟随信号源时钟的异步重采样器、预加重、15 kHz 限带、导频和 RDS。数据块经共享内存区送到使用虚拟时钟的**模拟** FPGA，最后写入标明为模拟数据的文件。可以把 SYNWAVE-ENCODER 的多频段处理器接入该路径（`audio_processor`，默认关闭）。不进行任何发射；见 `docs/RUNNING.md`。
 
 ### EDI 输入
 

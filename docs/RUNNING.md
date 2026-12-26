@@ -308,11 +308,19 @@ The input is RIFF/WAVE, one or two channels, PCM of 16, 24 or 32 bits or float o
 | Stage | What it does |
 |---|---|
 | Asynchronous resampler (`async_resampler.hpp`) | Source rate to 48 kHz, trimmed by up to 100 ppm from the level of the input buffer (`drift_loop.hpp`) |
-| Audio | Gain, pre-emphasis (50, 75 or off) and a ceiling |
+| Audio | Gain, pre-emphasis (50, 75 or off) and a ceiling; with `audio_processor = true` the multiband processor instead (below) |
 | Second filter | 15 kHz low-pass and change to 192 kHz |
 | Composite | `MpxEncoder`: mono sum, difference on 38 kHz, pilot, RDS when turned on |
 | Multiplex power | Measured as ITU-R BS.412 (60 s, 0 dBr = a 19 kHz sine) and printed; with `mpx_power_control = true` (off by default) the audio is turned down to stay at or below 0 dBr, never the pilot or RDS |
 | Blocks | 960 samples of 32 bits; 2^31 stands for 150 kHz of deviation |
+
+### Multiband audio processor
+
+`audio_processor = true` (off by default) puts the FM audio processor of SYNWAVE-ENCODER between the input gain and the composite, in place of the pre-emphasis, the ceiling and the change to 192 kHz above: phase rotator, level control, five bands with compressor and limiter (and, when asked for, a level control of their own), limiter of the pre-emphasis boost, clipper with 15 kHz filter and final limiter. `processor_file` and `preset_file` name its station settings and its sound (`docs/examples/fm_processor.conf` and `fm_processor.preset`, whose keys are those of SYNWAVE-ENCODER); without them the defaults and the neutral sound are used, and `--check` reads them. Its pre-emphasis is always `preemphasis_us` of the settings file. It adds its own latency (4.5 ms with the defaults), and the fade of a stop is applied to what comes out of it.
+
+The last line of a run then also gives `processor=1`, `latency_ms`, `input_peak`, `output_peak`, `agc_gain_db`, `band_agc_gain_db` and `band_reduction_db` (five values), `hf_reduction_db`, `clip_percent` and `bad_samples`; peaks, reductions and clipped share are the largest of the run, the gains the last read. `ceiling_hits` stays 0, since the processor does its own limiting.
+
+The processor is a copy of the headers of SYNWAVE-ENCODER. It has been checked with synthetic signals on a computer only: its load on the compute module has not been measured and nobody has judged its sound.
 
 ### Inputs, choice of the source and emergency file
 
@@ -329,7 +337,7 @@ With `--scenario` the audio does not come from a WAV file: two **simulated** inp
 
 The order of the sources and the operator orders are given by calls and by the scenario; there is no control socket yet and SYNWAVE-BROADCAST is not connected. No AES3, analogue or MPX module exists: the input module is a simulation.
 
-The multiband processor of SYNWAVE-ENCODER is not connected. The power meter and its gain control are a copy of those of SYNWAVE-MEDIA; they have been checked on synthetic signals only, not against a measuring receiver.
+The multiband processor is off unless `audio_processor` turns it on. The power meter and its gain control are a copy of those of SYNWAVE-MEDIA; they have been checked on synthetic signals only, not against a measuring receiver.
 
 **Shared area** (`fm_area.hpp`): a header of 128 bytes and 4 slots of 4096 bytes, each with a queue item of 32 bytes. The engine writes the data and then moves the producer counter; the reader moves the consumer counter and reports the time, the state and the counts of late and empty events. On Linux the area is a memfd. Handing its descriptor to another process is not implemented: engine and simulated FPGA run in one program.
 

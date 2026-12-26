@@ -71,7 +71,7 @@ Nur FM, ein Träger, kein Leistungsverstärker. SYNWAVE-MUX erzeugt das FM-Compo
 
 ### FM-Signalmaschine
 
-`synwave-signal-fm` macht aus einer WAV-Datei Blöcke von 5 ms FM-Composite: ein asynchroner Resampler, der dem Takt der Quelle folgt, Preemphasis, eine Grenze bei 15 kHz, der Pilotton und RDS. Die Blöcke gehen über einen gemeinsamen Speicherbereich an eine **simulierte** FPGA mit virtueller Uhr und landen in einer als simuliert gekennzeichneten Datei. Der Multiband-Prozessor von SYNWAVE-ENCODER ist nicht angeschlossen. Es wird nichts gesendet; siehe `docs/RUNNING.md`.
+`synwave-signal-fm` macht aus einer WAV-Datei Blöcke von 5 ms FM-Composite: ein asynchroner Resampler, der dem Takt der Quelle folgt, Preemphasis, eine Grenze bei 15 kHz, der Pilotton und RDS. Die Blöcke gehen über einen gemeinsamen Speicherbereich an eine **simulierte** FPGA mit virtueller Uhr und landen in einer als simuliert gekennzeichneten Datei. Der Multiband-Prozessor von SYNWAVE-ENCODER lässt sich in den Pfad einfügen (`audio_processor`, ab Werk aus). Es wird nichts gesendet; siehe `docs/RUNNING.md`.
 
 ### EDI-Eingang
 
