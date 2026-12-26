@@ -27,7 +27,7 @@ GPL-3.0-or-later - see LICENSE
   <img src="https://img.shields.io/badge/License-GPL%203.0--or--later-D90429.svg" alt="GPL-3.0-or-later">
   <img src="https://img.shields.io/badge/Language-C%2B%2B20-5E656E.svg" alt="Language: C++20">
   <img src="https://img.shields.io/badge/Version-0.1.1-D90429.svg" alt="Version: 0.1.1">
-  <img src="https://img.shields.io/badge/Maturity-scaffolding-0B0B0D.svg" alt="Maturity: scaffolding">
+  <img src="https://img.shields.io/badge/Maturity-functional-0B0B0D.svg" alt="Maturity: functional">
 </p>
 
 ---
@@ -41,7 +41,7 @@ GPL-3.0-or-later - see LICENSE
 | | |
 |---|---|
 | バージョン | `0.1.1` |
-| 成熟度 | 初期段階 |
+| 成熟度 | 動作する段階 |
 | 技術構成 | C++20 |
 | 対象 | 演算モジュール上の Linux |
 | ライセンス | GPL-3.0-or-later |
@@ -87,13 +87,13 @@ DETI 項目は ETSI TS 102 693（図 6）に従います。フラグとフレー
 
 ### 高速情報チャンネル（FIC）
 
-`include/synwave/fic.hpp` は、サブチャンネルとサービスの一覧から、伝送モード I の DAB アンサンブルの FIC を作ります（ETSI EN 300 401）。各 FIB は 30 バイトの FIG と CRC で、24 ms ごとに 3 つの FIB です。`Carousel::next` は次の CIF の 96 バイトを返します。FIG 0/0 は 4 回に 1 回先頭に置き、FIG 0/1 と FIG 0/2 の全体は 96 ms ごとに、ラベル（FIG 1/0 と FIG 1/1）は残りの空きに、それぞれ 1 秒に 1 回以上入れます。対応するのはストリームモードの音声（均等誤り保護のセット A と B、DAB 音声では不均等誤り保護も可。`include/synwave/uep.hpp`、表 8 と 15）と 16 ビットのサービス識別子で、32 ビットのサービス識別子を持つパケットコンポーネント、サービスリンク、周波数情報、拡張ラベル（FIG 2）のシグナリングにも対応します（`docs/SIGNALLING.md`）。パケットそのものはここでは作りません。日付と時刻、国、言語、番組タイプ、アナウンス、スライドショーのシグナリングは任意です（`docs/RUNNING.md` を参照）。ホスト上でバイト列を作るものです。
+`include/synwave/fic.hpp` は、サブチャンネルとサービスの一覧から、伝送モード I～IV の DAB アンサンブルの FIC を作ります（ETSI EN 300 401）。各 FIB は 30 バイトの FIG と CRC で、24 ms ごとに 3 つの FIB です。`Carousel::next` は次の CIF の 96 バイトを返します。FIG 0/0 は 4 回に 1 回先頭に置き、FIG 0/1 と FIG 0/2 の全体は 96 ms ごとに、ラベル（FIG 1/0 と FIG 1/1）は残りの空きに、それぞれ 1 秒に 1 回以上入れます。対応するのはストリームモードの音声（均等誤り保護のセット A と B、DAB 音声では不均等誤り保護も可。`include/synwave/uep.hpp`、表 8 と 15）と 16 ビットのサービス識別子で、32 ビットのサービス識別子を持つパケットコンポーネント、サービスリンク、周波数情報、拡張ラベル（FIG 2）のシグナリングにも対応します（`docs/SIGNALLING.md`）。パケットそのものはここでは作りません。日付と時刻、国、言語、番組タイプ、アナウンス、スライドショーのシグナリングは任意です（`docs/RUNNING.md` を参照）。ホスト上でバイト列を作るものです。
 
 ### 多重化と ETI・EDI 出力
 
 `include/synwave/multiplex.hpp` は FIC と主サービスチャンネルをまとめます。`Multiplexer::next` は 24 ms ごとに 1 つの論理フレームを返し、96 バイトの FIC と、各サブチャンネルに投入されたデータ（DAB+ では符号化器のスーパーフレーム）の次の「ビットレート × 3」バイトを含みます。1 フレーム分がそろわないサブチャンネルはゼロを送ってアンダーランを数えます。待ち行列には上限があります。`write_eti_ni` はフレームを ETI(NI)（ETSI ETS 300 799）として書きます。同期語、フレーム特性、ストリーム特性、ヘッダー CRC、主ストリームとその CRC からなり、6144 バイトまで詰め物をし、フレームに時刻があればタイムスタンプを付けます。`read_eti_ni` はこれらをすべて検査し、テストで使います。
 
-`include/synwave/edi_out.hpp` は同じフレームを、DETI 項目とストリームごとの `est<n>` 項目を持つ AF パケット（ETSI TS 102 693）として書き、EDI 入力リーダーはこれを受け付けます。モード I のみで、タイムスタンプは単一周波数ネットワークでは試していません。
+`include/synwave/edi_out.hpp` は同じフレームを、DETI 項目とストリームごとの `est<n>` 項目を持つ AF パケット（ETSI TS 102 693）として書き、EDI 入力リーダーはこれを受け付けます。4 つの伝送モードすべてを書き出します。タイムスタンプは単一周波数ネットワークでは試していません。
 
 ### PFT 層と UDP
 

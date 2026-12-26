@@ -27,7 +27,7 @@ GPL-3.0-or-later - see LICENSE
   <img src="https://img.shields.io/badge/License-GPL%203.0--or--later-D90429.svg" alt="GPL-3.0-or-later">
   <img src="https://img.shields.io/badge/Language-C%2B%2B20-5E656E.svg" alt="Language: C++20">
   <img src="https://img.shields.io/badge/Version-0.1.1-D90429.svg" alt="Version: 0.1.1">
-  <img src="https://img.shields.io/badge/Maturity-scaffolding-0B0B0D.svg" alt="Maturity: scaffolding">
+  <img src="https://img.shields.io/badge/Maturity-functional-0B0B0D.svg" alt="Maturity: functional">
 </p>
 
 ---
@@ -41,7 +41,7 @@ GPL-3.0-or-later - see LICENSE
 | | |
 |---|---|
 | Version | `0.1.1` |
-| Reifegrad | Frühe Phase |
+| Reifegrad | Funktionsfähig |
 | Technik | C++20 |
 | Ziel | Linux auf dem Rechenmodul |
 | Lizenz | GPL-3.0-or-later |
@@ -87,13 +87,13 @@ Das DETI-Element folgt ETSI TS 102 693 (Bild 6): Flags und Framezähler (FCTH mo
 
 ### Fast Information Channel (FIC)
 
-`include/synwave/fic.hpp` erzeugt den FIC eines DAB-Ensembles im Übertragungsmodus I aus einer Liste von Subkanälen und Diensten (ETSI EN 300 401): 30 Bytes FIGs und eine CRC je FIB, drei FIBs je 24 ms. `Carousel::next` liefert die 96 Bytes des nächsten CIF: FIG 0/0 zuerst in jedem vierten, FIG 0/1 und FIG 0/2 vollständig alle 96 ms und die Labels (FIG 1/0 und FIG 1/1) im verbleibenden Platz, jedes mindestens einmal pro Sekunde. Nur Audio im Stream-Modus mit gleichem Fehlerschutz der Sätze A und B oder, für DAB-Audio, ungleichem Fehlerschutz (`include/synwave/uep.hpp`, Tabellen 8 und 15) und 16-Bit-Dienstkennungen. Auch Paketkomponenten mit 32-Bit-Dienstkennungen, Dienstverlinkung, Frequenzinformationen und erweiterte Labels (FIG 2) werden signalisiert (`docs/SIGNALLING.md`); die Pakete selbst werden hier nicht erzeugt. Datum und Uhrzeit, Land, Sprache, Programmtyp, Ansagen und die Slideshow-Signalisierung sind optional (siehe `docs/RUNNING.md`). Er erzeugt Bytes auf einem Host.
+`include/synwave/fic.hpp` erzeugt den FIC eines DAB-Ensembles in den Übertragungsmodi I bis IV aus einer Liste von Subkanälen und Diensten (ETSI EN 300 401): 30 Bytes FIGs und eine CRC je FIB, drei FIBs je 24 ms. `Carousel::next` liefert die 96 Bytes des nächsten CIF: FIG 0/0 zuerst in jedem vierten, FIG 0/1 und FIG 0/2 vollständig alle 96 ms und die Labels (FIG 1/0 und FIG 1/1) im verbleibenden Platz, jedes mindestens einmal pro Sekunde. Nur Audio im Stream-Modus mit gleichem Fehlerschutz der Sätze A und B oder, für DAB-Audio, ungleichem Fehlerschutz (`include/synwave/uep.hpp`, Tabellen 8 und 15) und 16-Bit-Dienstkennungen. Auch Paketkomponenten mit 32-Bit-Dienstkennungen, Dienstverlinkung, Frequenzinformationen und erweiterte Labels (FIG 2) werden signalisiert (`docs/SIGNALLING.md`); die Pakete selbst werden hier nicht erzeugt. Datum und Uhrzeit, Land, Sprache, Programmtyp, Ansagen und die Slideshow-Signalisierung sind optional (siehe `docs/RUNNING.md`). Er erzeugt Bytes auf einem Host.
 
 ### Multiplex sowie ETI- und EDI-Ausgang
 
 `include/synwave/multiplex.hpp` verbindet den FIC mit dem Hauptdienstkanal: alle 24 ms liefert `Multiplexer::next` einen logischen Frame mit den 96 Bytes FIC und je Subkanal den nächsten Bitrate mal 3 Bytes der hineingeschobenen Daten (bei DAB+ die Superframes des Encoders). Ein Subkanal ohne vollständigen Frame sendet Nullen und zählt einen Unterlauf; seine Warteschlange ist begrenzt. `write_eti_ni` schreibt den Frame als ETI(NI) (ETSI ETS 300 799): Synchronwort, Frame-Charakterisierung, Stream-Charakterisierung, Kopf-CRC, Hauptstrom und dessen CRC, auf 6144 Bytes aufgefüllt, mit Zeitstempel, wenn der Frame eine Zeit hat. `read_eti_ni` prüft all das und wird von den Tests benutzt.
 
-`include/synwave/edi_out.hpp` schreibt denselben Frame als AF-Paket mit einem DETI-Element und je Strom einem Element `est<n>` (ETSI TS 102 693), das der EDI-Eingangsleser annimmt. Nur Modus I; die Zeitstempel wurden nicht in einem Gleichwellennetz erprobt.
+`include/synwave/edi_out.hpp` schreibt denselben Frame als AF-Paket mit einem DETI-Element und je Strom einem Element `est<n>` (ETSI TS 102 693), das der EDI-Eingangsleser annimmt. Alle vier Übertragungsmodi werden geschrieben; die Zeitstempel wurden nicht in einem Gleichwellennetz erprobt.
 
 ### PFT-Schicht und UDP
 

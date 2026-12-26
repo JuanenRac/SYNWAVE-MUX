@@ -12,7 +12,7 @@
     "FM"
   ],
   "deployment_target": "Linux on the compute module",
-  "maturity": "scaffolding",
+  "maturity": "functional",
   "evidence": "simulator",
   "hardware_bound": false,
   "family": "Signal chain",

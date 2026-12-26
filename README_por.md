@@ -27,7 +27,7 @@ GPL-3.0-or-later - see LICENSE
   <img src="https://img.shields.io/badge/License-GPL%203.0--or--later-D90429.svg" alt="GPL-3.0-or-later">
   <img src="https://img.shields.io/badge/Language-C%2B%2B20-5E656E.svg" alt="Language: C++20">
   <img src="https://img.shields.io/badge/Version-0.1.1-D90429.svg" alt="Version: 0.1.1">
-  <img src="https://img.shields.io/badge/Maturity-scaffolding-0B0B0D.svg" alt="Maturity: scaffolding">
+  <img src="https://img.shields.io/badge/Maturity-functional-0B0B0D.svg" alt="Maturity: functional">
 </p>
 
 ---
@@ -41,7 +41,7 @@ GPL-3.0-or-later - see LICENSE
 | | |
 |---|---|
 | Versão | `0.1.1` |
-| Maturidade | Fase inicial |
+| Maturidade | Funcional |
 | Tecnologia | C++20 |
 | Destino | Linux no módulo de computação |
 | Licença | GPL-3.0-or-later |
@@ -87,13 +87,13 @@ O item DETI segue a ETSI TS 102 693 (figura 6): indicadores e contagem de tramas
 
 ### Canal de informação rápida (FIC)
 
-O `include/synwave/fic.hpp` gera o FIC de um multiplex DAB no modo de transmissão I a partir de uma lista de subcanais e serviços (ETSI EN 300 401): 30 bytes de FIG e um CRC em cada FIB, três FIB a cada 24 ms. O `Carousel::next` dá os 96 bytes do CIF seguinte: a FIG 0/0 em primeiro num de cada quatro, as FIG 0/1 e 0/2 completas a cada 96 ms e as etiquetas (FIG 1/0 e FIG 1/1) no espaço que sobra, cada uma pelo menos uma vez por segundo. Apenas áudio em modo de fluxo com proteção de erros igual dos conjuntos A e B ou, para o áudio DAB, proteção desigual (`include/synwave/uep.hpp`, tabelas 8 e 15), e identificadores de serviço de 16 bits. São também sinalizados componentes em pacotes com identificadores de serviço de 32 bits, ligação entre serviços, informação de frequências e etiquetas alargadas (FIG 2) (`docs/SIGNALLING.md`); os pacotes em si não são produzidos aqui. A data e a hora, o país, o idioma, o tipo de programa, os anúncios e a sinalização de diapositivos são opcionais (ver `docs/RUNNING.md`). Produz bytes num computador anfitrião.
+O `include/synwave/fic.hpp` gera o FIC de um multiplex DAB nos modos de transmissão I a IV a partir de uma lista de subcanais e serviços (ETSI EN 300 401): 30 bytes de FIG e um CRC em cada FIB, três FIB a cada 24 ms. O `Carousel::next` dá os 96 bytes do CIF seguinte: a FIG 0/0 em primeiro num de cada quatro, as FIG 0/1 e 0/2 completas a cada 96 ms e as etiquetas (FIG 1/0 e FIG 1/1) no espaço que sobra, cada uma pelo menos uma vez por segundo. Apenas áudio em modo de fluxo com proteção de erros igual dos conjuntos A e B ou, para o áudio DAB, proteção desigual (`include/synwave/uep.hpp`, tabelas 8 e 15), e identificadores de serviço de 16 bits. São também sinalizados componentes em pacotes com identificadores de serviço de 32 bits, ligação entre serviços, informação de frequências e etiquetas alargadas (FIG 2) (`docs/SIGNALLING.md`); os pacotes em si não são produzidos aqui. A data e a hora, o país, o idioma, o tipo de programa, os anúncios e a sinalização de diapositivos são opcionais (ver `docs/RUNNING.md`). Produz bytes num computador anfitrião.
 
 ### Multiplex e saída ETI e EDI
 
 O `include/synwave/multiplex.hpp` junta o FIC ao canal de serviço principal: a cada 24 ms o `Multiplexer::next` dá uma trama lógica com os 96 bytes de FIC e, para cada subcanal, os débito binário vezes 3 bytes seguintes dos dados nele inseridos (no DAB+, as supertramas do codificador). Um subcanal sem uma trama completa envia zeros e conta um esvaziamento; a sua fila é limitada. O `write_eti_ni` escreve a trama como ETI(NI) (ETSI ETS 300 799): palavra de sincronismo, caracterização da trama, caracterização dos fluxos, CRC do cabeçalho, fluxo principal e o seu CRC, preenchida até 6144 bytes, com marca temporal quando a trama tem hora. O `read_eti_ni` verifica tudo isto e é usado pelos testes.
 
-O `include/synwave/edi_out.hpp` escreve a mesma trama como um pacote AF com um item DETI e um item `est<n>` por cada fluxo (ETSI TS 102 693), que o leitor de entrada EDI aceita. Apenas modo I; as marcas temporais não foram experimentadas numa rede de frequência única.
+O `include/synwave/edi_out.hpp` escreve a mesma trama como um pacote AF com um item DETI e um item `est<n>` por cada fluxo (ETSI TS 102 693), que o leitor de entrada EDI aceita. São escritos os quatro modos de transmissão; as marcas temporais não foram experimentadas numa rede de frequência única.
 
 ### Camada PFT e UDP
 

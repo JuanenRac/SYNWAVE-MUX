@@ -27,7 +27,7 @@ GPL-3.0-or-later - see LICENSE
   <img src="https://img.shields.io/badge/License-GPL%203.0--or--later-D90429.svg" alt="GPL-3.0-or-later">
   <img src="https://img.shields.io/badge/Language-C%2B%2B20-5E656E.svg" alt="Language: C++20">
   <img src="https://img.shields.io/badge/Version-0.1.1-D90429.svg" alt="Version: 0.1.1">
-  <img src="https://img.shields.io/badge/Maturity-scaffolding-0B0B0D.svg" alt="Maturity: scaffolding">
+  <img src="https://img.shields.io/badge/Maturity-functional-0B0B0D.svg" alt="Maturity: functional">
 </p>
 
 ---
@@ -41,7 +41,7 @@ GPL-3.0-or-later - see LICENSE
 | | |
 |---|---|
 | 版本 | `0.1.1` |
-| 成熟度 | 初期阶段 |
+| 成熟度 | 可用 |
 | 技术栈 | C++20 |
 | 目标环境 | 计算模块上的 Linux |
 | 许可证 | GPL-3.0-or-later |
@@ -87,13 +87,13 @@ DETI 项遵循 ETSI TS 102 693（图 6）：标志和帧计数（FCTH 模 20，F
 
 ### 快速信息信道（FIC）
 
-`include/synwave/fic.hpp` 根据子信道和业务列表生成传输模式 I 的 DAB 复用集的 FIC（ETSI EN 300 401）：每个 FIB 含 30 字节 FIG 和一个 CRC，每 24 ms 三个 FIB。`Carousel::next` 给出下一个 CIF 的 96 字节：每四个中有一个以 FIG 0/0 开头，每 96 ms 发送完整的 FIG 0/1 和 FIG 0/2，标签（FIG 1/0 和 FIG 1/1）放在剩余空间里，每个至少每秒一次。支持流模式音频（等差错保护 A 组和 B 组，DAB 音频还可用不等差错保护，见 `include/synwave/uep.hpp`，表 8 和表 15）和 16 位业务标识符。也能发送带 32 位业务标识符的分组组件、业务链接、频率信息和扩展标签（FIG 2）的信令（`docs/SIGNALLING.md`）；分组数据本身不在这里生成。日期时间、国家、语言、节目类型、插播和幻灯片信令为可选项（见 `docs/RUNNING.md`）。它只在主机上生成字节。
+`include/synwave/fic.hpp` 根据子信道和业务列表生成传输模式 I 至 IV 的 DAB 复用集的 FIC（ETSI EN 300 401）：每个 FIB 含 30 字节 FIG 和一个 CRC，每 24 ms 三个 FIB。`Carousel::next` 给出下一个 CIF 的 96 字节：每四个中有一个以 FIG 0/0 开头，每 96 ms 发送完整的 FIG 0/1 和 FIG 0/2，标签（FIG 1/0 和 FIG 1/1）放在剩余空间里，每个至少每秒一次。支持流模式音频（等差错保护 A 组和 B 组，DAB 音频还可用不等差错保护，见 `include/synwave/uep.hpp`，表 8 和表 15）和 16 位业务标识符。也能发送带 32 位业务标识符的分组组件、业务链接、频率信息和扩展标签（FIG 2）的信令（`docs/SIGNALLING.md`）；分组数据本身不在这里生成。日期时间、国家、语言、节目类型、插播和幻灯片信令为可选项（见 `docs/RUNNING.md`）。它只在主机上生成字节。
 
 ### 复用与 ETI、EDI 输出
 
 `include/synwave/multiplex.hpp` 将 FIC 与主业务信道合并：`Multiplexer::next` 每 24 ms 给出一个逻辑帧，包含 96 字节的 FIC，以及每个子信道已送入数据（DAB+ 时为编码器的超帧）中接下来的“比特率 × 3”字节。凑不满一帧的子信道发送零并记一次欠载；其队列有上限。`write_eti_ni` 将该帧写为 ETI(NI)（ETSI ETS 300 799）：同步字、帧特征、码流特征、帧头 CRC、主码流及其 CRC，填充到 6144 字节，帧带有时间时附带时间戳。`read_eti_ni` 检查以上全部内容，供测试使用。
 
-`include/synwave/edi_out.hpp` 将同一帧写为 AF 包，含一个 DETI 项和每个码流一个 `est<n>` 项（ETSI TS 102 693），EDI 输入读取器可接受。仅模式 I；时间戳尚未在单频网中试过。
+`include/synwave/edi_out.hpp` 将同一帧写为 AF 包，含一个 DETI 项和每个码流一个 `est<n>` 项（ETSI TS 102 693），EDI 输入读取器可接受。四种传输模式均可写出；时间戳尚未在单频网中试过。
 
 ### PFT 层与 UDP
 
