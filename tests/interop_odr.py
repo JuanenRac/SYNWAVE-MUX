@@ -184,7 +184,7 @@ def modes(options, folder: Path) -> None:
             text = read.stdout + read.stderr
             # etisnoop writes "Mismatch: ..." beside a CRC that is wrong (header, FIB or end of frame).
             wrong = [line.strip() for line in text.splitlines() if "mismatch" in line.lower()]
-            if read.returncode or 'Label="Radio One"' not in text or wrong:
+            if read.returncode or 'Label: "Radio One"' not in text or wrong:
                 fail(f"etisnoop, mode {mode}: {read.returncode} {wrong[:5]} {text[-600:]}")
             print(f"etisnoop reads mode {mode}")
         if mode == 3:
