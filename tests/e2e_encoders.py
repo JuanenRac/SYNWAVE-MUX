@@ -102,7 +102,7 @@ def main() -> None:
     (folder / "first.conf").write_text(
         "multiplex_file = multiplex.conf\neti_file = first.eti\nstatus_file = first.json\n"
         "input.1 = zmq:127.0.0.1:9311\ninput.2 = zmq:127.0.0.1:9312\ninput.3 = tcp:127.0.0.1:9313\ninput.4 = udp:127.0.0.1:9314\n"
-        "zmq_enabled = on\ndestination.1.enabled = on\ndestination.2.enabled = on\n"
+        "zmq_enabled = on\nreorder_window = 4\ndestination.1.enabled = on\ndestination.2.enabled = on\n"
         "destination.1 = udp:127.0.0.1:9320 pft fec=2\n"
         f"destination.2 = tcp:127.0.0.1:{server.getsockname()[1]}\nprebuffer_frames = 10\n", encoding="utf-8")
     (folder / "second.conf").write_text(

@@ -45,12 +45,6 @@ jobs:
           cmake -S "$GITHUB_WORKSPACE" -B "$RUNNER_TEMP/mux" -DCMAKE_BUILD_TYPE=Release
           cmake --build "$RUNNER_TEMP/mux" --target synwave-muxd
 
-      - name: Exchange
-        run: |
-          # The bulletin of TAI-UTC is put in the cache beforehand, so that no program depends on a download.
-          python3 tests/tai_bulletin.py /var/tmp/odr-leap-seconds.cache /var/tmp/odr-dabmux-leap-seconds.cache
-          python3 tests/interop_odr.py --muxd "$RUNNER_TEMP/mux/synwave-muxd" --etisnoop "$RUNNER_TEMP/etisnoop/etisnoop"
-
       - name: Record what ODR-DabMux sends
         run: python3 tests/capture_inputs.py --out "$RUNNER_TEMP/captures" --odr-dabmux odr-dabmux
 
@@ -60,6 +54,12 @@ jobs:
           name: captures-mux
           path: ${{ runner.temp }}/captures
           retention-days: 3
+
+      - name: Exchange
+        run: |
+          # The bulletin of TAI-UTC is put in the cache beforehand, so that no program depends on a download.
+          python3 tests/tai_bulletin.py /var/tmp/odr-leap-seconds.cache /var/tmp/odr-dabmux-leap-seconds.cache
+          python3 tests/interop_odr.py --muxd "$RUNNER_TEMP/mux/synwave-muxd" --etisnoop "$RUNNER_TEMP/etisnoop/etisnoop"
 
   encoder:
     name: ODR-AudioEnc over ZeroMQ and EDI (arm64)
@@ -87,11 +87,12 @@ jobs:
             python3 -B tests/tai_bulletin.py /var/tmp/odr-leap-seconds.cache /var/tmp/odr-dabmux-leap-seconds.cache
             cmake -S . -B /tmp/mux -DCMAKE_BUILD_TYPE=Release
             cmake --build /tmp/mux --target synwave-muxd
-            python3 -B tests/e2e_encoders.py --muxd /tmp/mux/synwave-muxd --tools interop-deps/tools/src
             python3 -B tests/capture_inputs.py --out captures --encoder odr-audioenc
+            python3 -B tests/e2e_encoders.py --muxd /tmp/mux/synwave-muxd --tools interop-deps/tools/src
           '
 
       - name: Keep the recordings
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: captures-encoder

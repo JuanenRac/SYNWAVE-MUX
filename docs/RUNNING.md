@@ -21,7 +21,7 @@ For each sub-channel, `input.N` is `silence` (zeros), `file:PATH` (the raw sub-c
 
 An encoder of others feeds a `tcp` or `udp` input with the EDI of the STI-D profile, as ODR-AudioEnc does with `-e tcp://ADDRESS:PORT` or `-e udp://ADDRESS:PORT`, with `--fec=N` for PFT with Reed-Solomon over UDP and `-T` for time stamps. From its own items the state takes `level_left` and `level_right` (`ODRa`) and `encoder`, the name and version of the program (`ODRv`). A time stamp shows as `timestamp_ahead_ms`: how far ahead of the clock of this computer the frame says it is to be on air. It is shown only; the multiplexer stamps its own frames. A UDP input also shows `pft_recovered_fragments` (fragments that never arrived in packets that were rebuilt anyway) and `pft_lost_packets` (packets given up).
 
-With `reorder_window = N` (0 to 64 packets, 0 and off by default) a network input of one UDP path holds up to N packets while one is missing or late, and hands them on in order; each packet held adds 24 ms. The same key exists for `synwave-ediforward`.
+With `reorder_window = N` (0 to 64 packets, 0 and off by default) a network input of one UDP path holds up to N packets while one is missing or late, and hands them on in order; each packet held adds 24 ms. The same key exists for `synwave-ediforward`. ODR-AudioEnc 3.6.0 with `--fec` over UDP can complete its packets out of order: set `reorder_window = 4` for it, or the audio has a fault now and then.
 
 ### ZeroMQ encoders
 

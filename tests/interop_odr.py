@@ -202,7 +202,7 @@ def modes(options, folder: Path) -> None:
         print(f"ODR-DabMod modulates mode {mode}: {size} bytes of I/Q")
 
 
-def iq_match(folder: Path, mode: int) -> None:
+def iq_match(folder: Path, mode: int) -> bool:
     """Our own modulator against ODR-DabMod on the ETI of the same frames: the correlation of each symbol (without its
     guard interval) after the first transmission frames, where both time interleavers are full."""
     import numpy  # installed on the runner only
@@ -232,20 +232,31 @@ def iq_match(folder: Path, mode: int) -> None:
         norm = numpy.linalg.norm(a) * numpy.linalg.norm(b)
         return float(abs(numpy.vdot(a, b)) / norm) if norm else 0.0
 
-    offsets = [k * frame for k in range(-8, 9) if 0 <= start + k * frame and start + (k + 1) * frame <= len(theirs)]
-    offset = max(offsets, key=lambda o: alike(symbol(ours, start, symbols - 1), symbol(theirs, start + o, symbols - 1)))
+    print(f"mode {mode}: {len(ours) // frame} transmission frames of ours, {len(theirs) // frame} of ODR-DabMod")
+    offsets = [k * frame for k in range(-16, 17) if 0 <= start + k * frame and start + (k + 1) * frame <= len(theirs)]
+    probes = (1, symbols // 2, symbols - 1)
+    found = {o: min(alike(symbol(ours, start, n), symbol(theirs, start + o, n)) for n in probes) for o in offsets}
+    offset = max(offsets, key=found.get)
     worst = 1.0
     compared = 0
+    bad = []
     for at in range(start, count * frame - frame + 1, frame):
         if at + offset + frame > len(theirs):
             break
         for number in range(symbols):
-            worst = min(worst, alike(symbol(ours, at, number), symbol(theirs, at + offset, number)))
+            a, b = symbol(ours, at, number), symbol(theirs, at + offset, number)
+            value = alike(a, b)
+            worst = min(worst, value)
             compared += 1
+            if value < 0.99:
+                bad.append((at // frame, number, round(value, 3), round(float(numpy.linalg.norm(a)), 3),
+                            round(float(numpy.linalg.norm(b)), 3)))
     print(f"I/Q of mode {mode}: {compared} symbols against ODR-DabMod, lowest correlation {worst:.5f}, "
           f"ODR-DabMod {offset // frame} frames apart")
-    if compared < 4 * symbols or worst < 0.99:
-        fail(f"the signal of mode {mode} is not that of ODR-DabMod")
+    if bad:
+        print(f"  {len(bad)} symbols differ (frame, symbol, correlation, norms): {bad[:12]} ... {bad[-4:]}")
+        print(f"  offsets: {sorted(((o // frame, round(v, 3)) for o, v in found.items()), key=lambda x: -x[1])[:4]}")
+    return compared >= 4 * symbols and worst >= 0.99
 
 
 def mnsc_seconds(path: Path) -> list[int]:
@@ -306,9 +317,11 @@ def main() -> None:
     global OPTIONS
     OPTIONS = options
     (folder / "audio.raw").write_bytes(os.urandom(BITRATE * 3 * 500))
-    for mode in (1, 2, 4):
-        iq_match(folder, mode)
     clock(folder)
+    (folder / "audio.raw").write_bytes(os.urandom(BITRATE * 3 * 500))
+    wrong = [mode for mode in (1, 2, 4) if not iq_match(folder, mode)]
+    if wrong:
+        fail(f"the signal of modes {wrong} is not that of ODR-DabMod")
     print("INTEROP=PASS")
 
 

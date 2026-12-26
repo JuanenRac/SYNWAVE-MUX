@@ -248,7 +248,7 @@ int service_time_and_settings() {
                                         c)
               .empty());
     service::Service s;
-    CHECK(s.open(c, dir.string(), 0).empty());
+    CHECK(s.open(c, dir.string(), 1700000000000LL).empty());
     for (unsigned n = 0; n < 8; ++n) {
         CHECK(s.tick(s.next_frame_ms()));
     }
