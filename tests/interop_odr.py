@@ -11,7 +11,7 @@
    takes a sub-channel from it, and the bytes in its ETI are those of the file ODR-DabMux read.
 2. synwave-muxd sends the same way to ODR-DabMod, which has to make I/Q from it. The relay drops one fragment of one
    packet in fifty here: ODR-DabMod 2.6.0 falls behind when every packet has to be repaired, also with ODR-DabMux.
-3. The I/Q of synwave-muxd in modes I, II and IV is compared, symbol by symbol, with what ODR-DabMod makes from the
+3. The I/Q of synwave-muxd in the four modes is compared, symbol by symbol, with what ODR-DabMod makes from the
    ETI of the same run. The time synwave-muxd and ODR-DabMux put in MNSC is read back with the same reader.
 4. etisnoop reads the ETI of synwave-muxd in the four transmission modes and ODR-DabMod modulates I, II and IV. Its
    release 2.6.0 expects the wrong length of FIC in mode III (four FIBs a frame there) and ODR-DabMux 4.4.1 cannot
@@ -194,7 +194,7 @@ def modes(options, folder: Path) -> None:
             print(f"etisnoop reads mode {mode}")
         if mode == 3:
             continue
-        mod = subprocess.run([options.odr_dabmod, f"m{mode}.eti", "-f", f"m{mode}.iq", "-r", "2048000"], cwd=folder,
+        mod = subprocess.run([options.odr_dabmod, f"m{mode}.eti", "-m", str(mode), "-f", f"m{mode}.iq", "-r", "2048000"], cwd=folder,
                              capture_output=True, text=True, errors="replace", timeout=120)
         size = (folder / f"m{mode}.iq").stat().st_size if (folder / f"m{mode}.iq").exists() else 0
         if mod.returncode or size < 2048000 * 8 * 4:
@@ -207,14 +207,15 @@ def iq_match(folder: Path, mode: int) -> bool:
     guard interval) after the first transmission frames, where both time interleavers are full."""
     import numpy  # installed on the runner only
 
-    fft, guard, null, symbols = {1: (2048, 504, 2656, 76), 2: (512, 126, 664, 76), 4: (1024, 252, 1328, 76)}[mode]
+    fft, guard, null, symbols = {1: (2048, 504, 2656, 76), 2: (512, 126, 664, 76), 3: (256, 63, 345, 153),
+                                4: (1024, 252, 1328, 76)}[mode]
     frame = null + symbols * (fft + guard)
     (folder / f"iq{mode}.mux.conf").write_text(multiplex(mode), encoding="utf-8")
     (folder / f"iq{mode}.conf").write_text(
         f"multiplex_file = iq{mode}.mux.conf\neti_file = iq{mode}.eti\niq_file = ours{mode}.iq\npace = fast\n"
         "max_frames = 120\ninput.1 = file:audio.raw\n", encoding="utf-8")
     subprocess.run([OPTIONS.muxd, "--config", str(folder / f"iq{mode}.conf")], check=True, timeout=60)
-    mod = subprocess.run([OPTIONS.odr_dabmod, f"iq{mode}.eti", "-f", f"odr{mode}.iq", "-r", "2048000"], cwd=folder,
+    mod = subprocess.run([OPTIONS.odr_dabmod, f"iq{mode}.eti", "-m", str(mode), "-f", f"odr{mode}.iq", "-r", "2048000"], cwd=folder,
                          capture_output=True, text=True, errors="replace", timeout=120)
     if mod.returncode:
         fail(f"ODR-DabMod, mode {mode}: {mod.stderr[-800:]}")
@@ -222,7 +223,7 @@ def iq_match(folder: Path, mode: int) -> bool:
     theirs = numpy.fromfile(folder / f"odr{mode}.iq", dtype=numpy.complex64)
     count = min(len(ours), len(theirs)) // frame
     # Both start at a frame; either may leave out a few at the start, so ours is looked for among its frames.
-    start = (24 // {1: 4, 2: 1, 4: 2}[mode] + 2) * frame
+    start = (24 // {1: 4, 2: 1, 3: 1, 4: 2}[mode] + 2) * frame
 
     def symbol(signal, at: int, number: int):
         first = at + null + number * (fft + guard) + guard
@@ -319,7 +320,7 @@ def main() -> None:
     (folder / "audio.raw").write_bytes(os.urandom(BITRATE * 3 * 500))
     clock(folder)
     (folder / "audio.raw").write_bytes(os.urandom(BITRATE * 3 * 500))
-    wrong = [mode for mode in (1, 2, 4) if not iq_match(folder, mode)]
+    wrong = [mode for mode in (1, 2, 3, 4) if not iq_match(folder, mode)]
     if wrong:
         fail(f"the signal of modes {wrong} is not that of ODR-DabMod")
     print("INTEROP=PASS")

@@ -61,7 +61,7 @@ A change of the organisation (sub-channels, services, components) is refused unl
 
 ## Transmission modes
 
-`mode = 1` to `4` in `[ensemble]` (1 when not written). Mode III has 128 bytes of FIC in each frame. Modes II to IV were removed from the later editions of EN 300 401 and are here for equipment that still asks for them. The I/Q model (`iq_file`) makes all four; the DAB signal engine is of mode I only. In the workflow `Interop` the I/Q of modes I, II and IV is compared symbol by symbol with what ODR-DabMod makes from the ETI of the same run (correlation of 0.99 or more); mode III is checked by this project's own tests only.
+`mode = 1` to `4` in `[ensemble]` (1 when not written). Mode III has 128 bytes of FIC in each frame. Modes II to IV were removed from the later editions of EN 300 401 and are here for equipment that still asks for them. The I/Q model (`iq_file`) makes all four; the DAB signal engine is of mode I only. In the workflow `Interop` the I/Q of the four modes is compared symbol by symbol with what ODR-DabMod makes from the ETI of the same run (correlation of 0.99 or more).
 
 ## Packet mode data
 

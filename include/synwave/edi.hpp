@@ -22,7 +22,8 @@ namespace synwave::mux::edi {
 // and the TAG items of a DETI frame (what a multiplexer sends) or, when the settings allow it, of a DSTI frame (STI-D, what
 // an audio encoder sends to a multiplexer). It is a strict reader written for the simulator: any frame that is not exactly
 // what the settings allow is rejected with a named reason. The items follow ETSI TS 102 693 (clauses 5.1.2 to 5.1.5);
-// nothing here has seen a real EDI source.
+// the tests replay what ODR-AudioEnc and ODR-DabMux send
+// (tests/test_captures.cpp).
 
 constexpr std::size_t kAfHeaderBytes = 10;  // SYNC(2) LEN(4) SEQ(2) AR(1) PT(1)
 constexpr std::size_t kCrcBytes = 2;

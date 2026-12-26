@@ -12,7 +12,7 @@ All notable changes to this project are documented here.
 - State of the EDI inputs: audio levels and name of the encoder, how far ahead its time stamp is, fragments recovered and packets lost.
 - `synwave-muxd`: the date and time in MNSC (`mnsc_time`, off by default) and the TAI-UTC difference from a leap second bulletin on disk (`tai_utc_file`).
 - Remote control: `settings`, `set KEY VALUE` and `packet SUBCHANNEL ADDRESS on|off`; `show` lists the components of each service and the destinations.
-- I/Q model (`iq_file`) for transmission modes II, III and IV; modes I, II and IV are compared with ODR-DabMod.
+- I/Q model (`iq_file`) for transmission modes II, III and IV; the four modes are compared with ODR-DabMod.
 - Recordings of what ODR-AudioEnc and ODR-DabMux send, replayed in the tests of every build.
 
 ### Fixed
