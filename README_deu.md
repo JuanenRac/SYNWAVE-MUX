@@ -26,7 +26,7 @@ GPL-3.0-or-later - see LICENSE
 <p align="center">
   <img src="https://img.shields.io/badge/License-GPL%203.0--or--later-D90429.svg" alt="GPL-3.0-or-later">
   <img src="https://img.shields.io/badge/Language-C%2B%2B20-5E656E.svg" alt="Language: C++20">
-  <img src="https://img.shields.io/badge/Version-0.0.9-D90429.svg" alt="Version: 0.0.9">
+  <img src="https://img.shields.io/badge/Version-0.1.0-D90429.svg" alt="Version: 0.1.0">
   <img src="https://img.shields.io/badge/Maturity-scaffolding-0B0B0D.svg" alt="Maturity: scaffolding">
 </p>
 
@@ -40,12 +40,12 @@ GPL-3.0-or-later - see LICENSE
 
 | | |
 |---|---|
-| Version | `0.0.9` |
+| Version | `0.1.0` |
 | Reifegrad | Frühe Phase |
 | Technik | C++20 |
 | Ziel | Linux auf dem Rechenmodul |
 | Lizenz | GPL-3.0-or-later |
-| Tests | 36 (`ctest`) |
+| Tests | 38 (`ctest`) |
 
 ## 📡 Worum es geht
 
@@ -112,6 +112,8 @@ Das DETI-Element folgt ETSI TS 102 693 (Bild 6): Flags und Framezähler (FCTH mo
 ## 🔧 Was heute vorhanden ist
 
 Eine Prüfung der geplanten Frequenz gegen die Zielbänder für FM und DAB, das FM-Multiplexsignalmodell und der einfache RDS-Generator, der EDI-Eingangsleser, der DAB-FIC-Generator, ein Multiplexer mit ETI- und EDI-Ausgang, die PFT-Schicht, die Konfigurationsdatei des Multiplex und ein Referenzmodell von Kanalcodierung und OFDM, in C++, mit Tests auf dem Rechner. Ein Dienst verbindet den Multiplexer über Dateien oder Netzwerk mit den Quellen, mit Zeitstempeln und optionaler Service-Information. Der Multiplexer signalisiert Paketkomponenten, Dienstverlinkung und Frequenzinformationen; die Pakete selbst erzeugt er nicht. Mit anderen Geräten wurde nichts ausgetauscht. EDI kann außerdem über zwei Netzwerkwege laufen, die am Eingang zusammengeführt werden, mit Verluststatistik und Fehlereinspeisung für die Tests; nur auf dem Rechner und über die Loopback-Adresse erprobt. Auch ein Gleichwellennetz und der Verlust der Zeitreferenz werden simuliert, nur auf dem Rechner; es wird nichts gesendet. DAB-Dienste können auch ungleichen Fehlerschutz oder Satz B des gleichen Fehlerschutzes nutzen. Ein Weiterleiter (`synwave-ediforward`) sendet einen empfangenen EDI-Strom über UDP und TCP weiter, und eine FM-Signalmaschine schreibt Blöcke des Multiplexsignals für ein simuliertes FPGA. Jeder Netzwerkausgang ist standardmäßig aus. Der Kettendienst kann außerdem echtes Audio (aus einer Datei, einem Web-Stream, einer Soundkarte, AES67 oder RTP) mit den Encodern von SYNWAVE-ENCODER codieren und hat ein Installationsskript für Debian; ohne Eintrag ist keine Quelle aktiv. Es wird nichts gesendet.
+
+Streaming-Sender werden von einem eigenen, sparsamen Lautheitsregler ausgeglichen (loudnorm von ffmpeg bleibt als Option), und das Schreiben von ETI und EDI in Dateien ist ab Werk aus; die Live-Ausgänge über TCP und UDP bleiben.
 
 ## 📊 Projektstatus
 

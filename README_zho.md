@@ -26,7 +26,7 @@ GPL-3.0-or-later - see LICENSE
 <p align="center">
   <img src="https://img.shields.io/badge/License-GPL%203.0--or--later-D90429.svg" alt="GPL-3.0-or-later">
   <img src="https://img.shields.io/badge/Language-C%2B%2B20-5E656E.svg" alt="Language: C++20">
-  <img src="https://img.shields.io/badge/Version-0.0.9-D90429.svg" alt="Version: 0.0.9">
+  <img src="https://img.shields.io/badge/Version-0.1.0-D90429.svg" alt="Version: 0.1.0">
   <img src="https://img.shields.io/badge/Maturity-scaffolding-0B0B0D.svg" alt="Maturity: scaffolding">
 </p>
 
@@ -40,12 +40,12 @@ GPL-3.0-or-later - see LICENSE
 
 | | |
 |---|---|
-| 版本 | `0.0.9` |
+| 版本 | `0.1.0` |
 | 成熟度 | 初期阶段 |
 | 技术栈 | C++20 |
 | 目标环境 | 计算模块上的 Linux |
 | 许可证 | GPL-3.0-or-later |
-| 测试 | 36 (`ctest`) |
+| 测试 | 38 (`ctest`) |
 
 ## 📡 项目简介
 
@@ -112,6 +112,8 @@ DETI 项遵循 ETSI TS 102 693（图 6）：标志和帧计数（FCTH 模 20，F
 ## 🔧 当前内容
 
 用 C++ 实现并经主机测试：计划频率与 FM、DAB 目标频段的核对、FM 复合信号模型和基础 RDS 生成器、EDI 输入读取器、DAB FIC 生成器、带 ETI 和 EDI 输出的复用器、PFT 层、复用配置文本，以及信道编码和 OFDM 的参考模型。一个服务程序通过文件或网络将复用器连接到信号源，带时间戳和可选的业务信息。复用器发送分组组件、业务链接和频率信息的信令，但不生成分组数据本身。尚未与其他设备交换过任何数据。EDI 还可经两条网络路径传输并在输入端合并，带丢包统计和用于测试的故障注入；仅在主机和回环地址上试过。还仅在主机上仿真了单频网和时间基准丢失；不发射任何信号。DAB 业务还可以使用不等差错保护或等差错保护的 B 组。转发程序（`synwave-ediforward`）通过 UDP 和 TCP 将收到的 EDI 流继续发出，FM 信号引擎为模拟的 FPGA 写出复合信号数据块。所有网络输出默认关闭。链路服务还可用 SYNWAVE-ENCODER 的编码器对真实音频（文件、网络流、声卡、AES67 或 RTP）编码，并提供 Debian 安装脚本；未写入配置的音源一律不启用。不发射任何信号。
+
+流媒体电台的响度由本项目自带的轻量响度均衡器调整（ffmpeg 的 loudnorm 仍可选用）；将 ETI 和 EDI 写入文件出厂时关闭，TCP 和 UDP 实时输出保持不变。
 
 ## 📊 项目状态
 

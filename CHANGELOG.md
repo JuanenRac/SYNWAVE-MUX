@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.1.0] - DAB transmission modes, live reconfiguration, remote control and packet mode
+
 ### Added
 
 - DAB chain service: `source.N = packets` with `packet.N.ADDRESS` lines carries packet mode data (data groups of a folder or a UDP port).

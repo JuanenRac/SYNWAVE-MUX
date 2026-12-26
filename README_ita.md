@@ -26,7 +26,7 @@ GPL-3.0-or-later - see LICENSE
 <p align="center">
   <img src="https://img.shields.io/badge/License-GPL%203.0--or--later-D90429.svg" alt="GPL-3.0-or-later">
   <img src="https://img.shields.io/badge/Language-C%2B%2B20-5E656E.svg" alt="Language: C++20">
-  <img src="https://img.shields.io/badge/Version-0.0.9-D90429.svg" alt="Version: 0.0.9">
+  <img src="https://img.shields.io/badge/Version-0.1.0-D90429.svg" alt="Version: 0.1.0">
   <img src="https://img.shields.io/badge/Maturity-scaffolding-0B0B0D.svg" alt="Maturity: scaffolding">
 </p>
 
@@ -40,12 +40,12 @@ GPL-3.0-or-later - see LICENSE
 
 | | |
 |---|---|
-| Versione | `0.0.9` |
+| Versione | `0.1.0` |
 | Maturità | Fase iniziale |
 | Tecnologie | C++20 |
 | Destinazione | Linux sul modulo di calcolo |
 | Licenza | GPL-3.0-or-later |
-| Test | 36 (`ctest`) |
+| Test | 38 (`ctest`) |
 
 ## 📡 Che cos'è
 
@@ -112,6 +112,8 @@ L'elemento DETI segue ETSI TS 102 693 (figura 6): flag e contatore delle trame (
 ## 🔧 Cosa c'è oggi
 
 Un controllo della frequenza prevista rispetto alle bande FM e DAB, il modello del segnale composito FM e il generatore RDS di base, il lettore dell'ingresso EDI, il generatore del FIC DAB, un multiplexer con uscite ETI ed EDI, lo strato PFT, il testo di configurazione del multiplex e un modello di riferimento della codifica di canale e dell'OFDM, in C++, con test su computer. Un servizio collega il multiplexer alle sorgenti via file o rete, con marche temporali e informazioni di servizio opzionali. Il multiplexer segnala componenti a pacchetto, collegamenti tra servizi e informazioni sulle frequenze; non produce i pacchetti veri e propri. Nulla è stato scambiato con altri apparati. L'EDI può anche passare per due percorsi di rete, riuniti in ingresso, con statistiche di perdita e iniezione di guasti per i test; provato solo su computer e sull'indirizzo di loopback. Sono simulati anche una rete isofrequenza e la perdita del riferimento di tempo, solo su computer; nulla viene emesso. I servizi DAB possono usare anche la protezione dagli errori diseguale o l'insieme B di quella uguale. Un inoltratore (`synwave-ediforward`) rinvia via UDP e TCP un flusso EDI ricevuto, e un motore di segnale FM scrive blocchi di composito per una FPGA simulata. Ogni uscita di rete è spenta per impostazione predefinita. Il servizio della catena può anche codificare audio reale (da un file, un flusso web, una scheda audio, AES67 o RTP) con i codificatori di SYNWAVE-ENCODER, e ha un programma di installazione per Debian; nessuna sorgente è attiva se non è scritta. Non si trasmette nulla.
+
+Le stazioni in streaming sono livellate da un livellatore di volume leggero del progetto (loudnorm di ffmpeg resta come opzione), e la scrittura di ETI ed EDI su file è spenta di fabbrica; le uscite dal vivo su TCP e UDP restano.
 
 ## 📊 Stato del progetto
 

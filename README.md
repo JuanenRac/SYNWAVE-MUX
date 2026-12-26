@@ -26,7 +26,7 @@ GPL-3.0-or-later - see LICENSE
 <p align="center">
   <img src="https://img.shields.io/badge/License-GPL%203.0--or--later-D90429.svg" alt="GPL-3.0-or-later">
   <img src="https://img.shields.io/badge/Language-C%2B%2B20-5E656E.svg" alt="Language: C++20">
-  <img src="https://img.shields.io/badge/Version-0.0.9-D90429.svg" alt="Version: 0.0.9">
+  <img src="https://img.shields.io/badge/Version-0.1.0-D90429.svg" alt="Version: 0.1.0">
   <img src="https://img.shields.io/badge/Maturity-scaffolding-0B0B0D.svg" alt="Maturity: scaffolding">
 </p>
 
@@ -40,12 +40,12 @@ GPL-3.0-or-later - see LICENSE
 
 | | |
 |---|---|
-| Version | `0.0.9` |
+| Version | `0.1.0` |
 | Maturity | Scaffolding |
 | Stack | C++20 |
 | Target | Linux on the compute module |
 | License | GPL-3.0-or-later |
-| Tests | 36 (`ctest`) |
+| Tests | 38 (`ctest`) |
 
 ## 📡 What it is
 
@@ -112,6 +112,8 @@ The DETI item follows ETSI TS 102 693 (figure 6): flags and frame count (FCTH mo
 ## 🔧 What is here today
 
 A check of the planned frequency against the FM and DAB target bands, the FM composite model and the basic RDS generator, the EDI input reader, the DAB FIC generator, a multiplexer with ETI and EDI output, the PFT layer, the configuration text of the multiplex and a reference model of the channel coding and OFDM, in C++, with host tests. A service connects the multiplexer to sources by file or network, with time stamps and optional service information. The multiplexer signals packet components, service linking and frequency information; it does not make the packets themselves. Nothing has been exchanged with other equipment. EDI can also go over two network paths, joined at the input, with loss statistics and fault injection for the tests; tried on the host and over the loopback address only. A single frequency network and the loss of the time reference are simulated too, on a host only; nothing is emitted. DAB services can also use unequal error protection or set B of equal error protection. A forwarder (`synwave-ediforward`) sends a received EDI stream on over UDP and TCP, and an FM signal engine writes blocks of composite for a simulated FPGA. Every network output is off by default. The chain service can also code real audio (from a file, a web stream, a sound card, AES67 or RTP) with the encoders of SYNWAVE-ENCODER, and has an installer for Debian; no source is on unless written. Nothing is transmitted.
+
+Streaming stations are levelled by a light loudness leveller of the project (loudnorm of ffmpeg stays as an option), and writing ETI and EDI to files is off as shipped; the live outputs over TCP and UDP stay.
 
 ## 📊 Project status
 
