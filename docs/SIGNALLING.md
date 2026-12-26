@@ -62,4 +62,4 @@ The multiplex configuration goes out every 96 ms. Labels and service information
 
 ## Not done
 
-The packets of packet mode are not made here: the sub-channel carries what its input gives, and `fec_scheme = 1` needs packets that already have that protection. Announcements of other ensembles (FIG 0/25 and 0/26), change event indications of the databases, stream mode data services, conditional access and TII are not made. A change of the configuration restarts the multiplex: it is not announced in FIG 0/0 ahead of time.
+The packets of packet mode are not made here: the sub-channel carries what its input gives, and `fec_scheme = 1` needs packets that already have that protection. Announcements of other ensembles (FIG 0/25 and 0/26), change event indications of the databases, stream mode data services, conditional access and TII are not made. A change of the organisation is announced in FIG 0/0 ahead of time only with `reconfiguration = on` (see `RUNNING.md`); without it, it needs a restart.

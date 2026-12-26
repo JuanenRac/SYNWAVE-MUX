@@ -94,7 +94,19 @@ inline udp::Handle bound(int type, const std::string& address, std::uint32_t wan
     }
     if (local.multicast) {
         bool joined = false;
-        if (local.family() == AF_INET) {
+        if (local.source_specific && local.family() == AF_INET) {
+            ip_mreq_source group{};
+            group.imr_multiaddr = reinterpret_cast<const sockaddr_in*>(&local.store)->sin_addr;
+            group.imr_interface = local.interface4;
+            group.imr_sourceaddr = reinterpret_cast<const sockaddr_in*>(&local.source)->sin_addr;
+            joined = option(IPPROTO_IP, IP_ADD_SOURCE_MEMBERSHIP, &group, sizeof(group));
+        } else if (local.source_specific) {
+            group_source_req group{};
+            group.gsr_interface = local.interface6;
+            std::memcpy(&group.gsr_group, &local.store, sizeof(sockaddr_in6));
+            std::memcpy(&group.gsr_source, &local.source, sizeof(sockaddr_in6));
+            joined = option(IPPROTO_IPV6, MCAST_JOIN_SOURCE_GROUP, &group, sizeof(group));
+        } else if (local.family() == AF_INET) {
             ip_mreq group{};
             group.imr_multiaddr = reinterpret_cast<const sockaddr_in*>(&local.store)->sin_addr;
             group.imr_interface = local.interface4;
