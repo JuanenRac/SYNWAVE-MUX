@@ -12,6 +12,7 @@ All notable changes to this project are documented here.
 - Transmission modes I to IV (`mode` in `[ensemble]`): FIC, ETI and EDI.
 - `synwave-muxd`: a TCP destination can keep what is made during a cut (`hold=` in `destination.N`) and send it after.
 - `tests/interop_odr.py` and the workflow `Interop`: EDI with PFT and FEC from ODR-DabMux to the multiplexer and from the multiplexer to ODR-DabMod with PFT fragments lost on the way, modes I, II and IV in ODR-DabMod, and the encoder ODR-AudioEnc over ZeroMQ and EDI.
+- Package build (started by hand): the mux part of the compute module as a package that, once signed and published with a release, Studio can install and take back.
 
 ### Fixed
 
