@@ -6,6 +6,7 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- DAB chain service: the sources of an apply request, and the settings file, may name test signals (`test:`), a backup input (`input_backup`, with `backup_after_s` and `backup_return_s`), a stereo alarm (`stereo_alarm_after_s`) and, from an apply request, packet data addresses; `source_fields` says so, and the statistics tell the backup in use. All off unless written.
 - The package build gives one installable package for arm64 and one for amd64 (`tools/make_package.py`), each with its installer; `install_stations.sh --programs FOLDER` sets up the stations from it with no compiler and no download from a repository.
 - UDP, TCP and ZeroMQ inputs of `synwave-muxd`, `synwave-ediforward` and `synwave-signal-dab` take IPv6 addresses (`[::1]:12000`), and UDP inputs join IPv4 and IPv6 multicast groups, on the interface written after the address if any.
 - `synwave-signal-dab`: transmission modes II, III and IV (`transmission_mode`, 1 when not written); the logical frame for the FPGA names the mode in its flags and carries 128 bytes of FIC in mode III.

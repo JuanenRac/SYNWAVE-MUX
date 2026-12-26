@@ -143,6 +143,9 @@ class Config:
         self.psy_models: dict = {}
         self.resample: dict = {}
         self.input_rates: dict = {}
+        self.backups: dict = {}  # sub-channel: the AudioSource that takes over from its source
+        self.backup_specs: dict = {}  # as written, until the codec of the sub-channel is known
+        self.backup_times: dict = {name: {} for name in chain_audio.BACKUP_TIMES}
         self.packet_lines: dict = {}  # (sub-channel, address): "dir:FOLDER" or "udp:ADDRESS:PORT", for source = packets
         self.audio_dir = None  # the only folder a file: or sdp: source of the apply file is read from
         self.chosen = sources_override  # the sources of the apply file, which take the place of those of this file
@@ -152,6 +155,7 @@ class Config:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as error:
             raise ConfigError(f"cannot read {path}: {error}") from error
+        self.packets_written: dict = {}  # as written: what audio_settings tells
         seen = set()
         for number, key, value in settings_lines(text):
             where = f"line {number}: "
@@ -185,19 +189,27 @@ class Config:
                 kind, _, place = value.partition(":")
                 if kind not in ("dir", "udp") or not place:
                     raise ConfigError(where + f"{key} is dir:FOLDER or udp:ADDRESS:PORT")
+                self.packets_written[int(ident_text), int(address)] = value
                 if kind == "dir":
                     value = f"dir:{self.input_path(place)}"
                 if (int(ident_text), int(address)) in self.packet_lines:
                     raise ConfigError(where + "repeated key " + key)
                 self.packet_lines[int(ident_text), int(address)] = value
             elif (dot and name in ("source", "pad_file", "slides_dir", "channel_mode", "sbr", "silence_after_s",
-                              "tls_verify", "psy_model", "resample", "input_rate")
+                              "tls_verify", "psy_model", "resample", "input_rate", "input_backup") + tuple(chain_audio.BACKUP_TIMES)
                   and rest.isdigit() and int(rest) <= 63 and value):
                 ident = int(rest)
                 if name == "tls_verify":
                     if value not in ("on", "off"):
                         raise ConfigError(where + f"{key} is on or off")
                     self.tls_verify[ident] = value == "on"
+                elif name == "input_backup":
+                    self.backup_specs[ident] = (where, value)
+                elif name in chain_audio.BACKUP_TIMES:
+                    low, high = chain_audio.BACKUP_TIMES[name]
+                    if not value.isdigit() or not low <= int(value) <= high:
+                        raise ConfigError(where + f"{key} must be from {low} to {high}")
+                    self.backup_times[name][ident] = int(value)
                 elif name == "psy_model":
                     if value not in chain_audio.PSY_MODELS:
                         raise ConfigError(where + f"{key} is one of " + ", ".join(chain_audio.PSY_MODELS))
@@ -243,8 +255,18 @@ class Config:
                 raise ConfigError(where + "unknown key or empty value: " + key)
         if self.multiplex_file is None:
             raise ConfigError("multiplex_file is missing")
+        for ident, (where, value) in self.backup_specs.items():
+            kind = self.sources.get(ident, ("none", None))[0]
+            if kind not in chain_audio.CODECS:
+                raise ConfigError(where + f"input_backup.{ident} goes with source.{ident} = aac: or mp2:")
+            try:
+                self.backups[ident] = chain_audio.AudioSource(kind, value, self.folder)
+            except chain_audio.AudioError as error:
+                raise ConfigError(where + str(error)) from error
         for ident, on in self.tls_verify.items():
             source = self.sources.get(ident, ("none", None))[1]
+            if ident in self.backups:
+                self.backups[ident].tls_verify = on
             if not isinstance(source, chain_audio.AudioSource):
                 if ident not in {item["subchannel"] for item in self.chosen or []}:
                     raise ConfigError(f"tls_verify.{ident} goes with source.{ident} = aac: or mp2:")
@@ -277,24 +299,34 @@ class Config:
 
     def choose(self, item: dict, network_override) -> None:
         """One source of the apply file in the place of what the settings file says for its sub-channel."""
-        ident, codec, spec = item["subchannel"], item["codec"], item["input"]
+        ident, codec = item["subchannel"], item["codec"]
+        per_channel = [self.channel_modes, self.sbr, self.silence_after, self.psy_models, self.resample, self.input_rates,
+                       self.backups, self.tls_verify, *self.backup_times.values()]
+        for lines in (self.packet_lines, self.packets_written):
+            for key in [key for key in lines if key[0] == ident]:
+                del lines[key]
+        if codec == "packets":
+            for values in per_channel:
+                values.pop(ident, None)
+            self.sources[ident] = ("packets", None)
+            for line in item["packets"]:
+                key, value = (ident, line["address"]), line["input"]
+                self.packets_written[key] = value
+                if value.startswith("dir:"):
+                    value = f"dir:{self.audio_path(ident, value, Path.is_dir, 'folder')}"
+                self.packet_lines[key] = value
+            return
+        spec = item["input"]
         if network_override is not None and any(entry["subchannel"] == ident for entry in network_override["inputs"]):
             raise ConfigError(f"sub-channel {ident} has a ZeroMQ input in the network settings and a source")
-        folder = self.folder
-        if spec.startswith(("file:", "sdp:")):
-            if self.audio_dir is None:
-                raise ConfigError(f"sub-channel {ident}: files are not taken: set audio_dir in the settings of the chain")
-            folder = self.audio_dir
-            path = (folder / spec.partition(":")[2]).resolve()
-            if folder not in path.parents or not path.is_file():  # a link that leads out of the folder is refused too
-                raise ConfigError(f"sub-channel {ident}: there is no such file in the audio folder")
-        try:
-            source = chain_audio.AudioSource(codec, spec, folder, item.get("tls_verify", True))
-        except chain_audio.AudioError as error:
-            raise ConfigError(f"sub-channel {ident}: {error}") from error
-        self.sources[ident] = (codec, source)
+        self.sources[ident] = (codec, self.chosen_source(item, spec))
+        backup = item.get("input_backup")
+        self.backups.pop(ident, None)
+        if backup is not None:
+            self.backups[ident] = self.chosen_source(item, backup)
         for name, values in (("channel_mode", self.channel_modes), ("sbr", self.sbr), ("silence_after_s", self.silence_after),
-                             ("psy_model", self.psy_models), ("resample", self.resample), ("input_rate", self.input_rates)):
+                             ("psy_model", self.psy_models), ("resample", self.resample), ("input_rate", self.input_rates),
+                             *self.backup_times.items()):
             if name not in item:
                 values.pop(ident, None)
             elif name == "sbr":
@@ -302,18 +334,46 @@ class Config:
             else:
                 values[ident] = item[name]
 
+    def audio_path(self, ident: int, spec: str, wanted, what: str) -> Path:
+        """What a file:, sdp: or dir: of the apply file names inside the audio folder."""
+        if self.audio_dir is None:
+            raise ConfigError(f"sub-channel {ident}: files are not taken: set audio_dir in the settings of the chain")
+        path = (self.audio_dir / spec.partition(":")[2]).resolve()
+        if self.audio_dir not in path.parents or not wanted(path):  # a link that leads out of the folder is refused too
+            raise ConfigError(f"sub-channel {ident}: there is no such {what} in the audio folder")
+        return path
+
+    def chosen_source(self, item: dict, spec: str):
+        ident = item["subchannel"]
+        folder = self.folder
+        if spec.startswith(("file:", "sdp:")):
+            self.audio_path(ident, spec, Path.is_file, "file")
+            folder = self.audio_dir
+        try:
+            return chain_audio.AudioSource(item["codec"], spec, folder, item.get("tls_verify", True))
+        except chain_audio.AudioError as error:
+            raise ConfigError(f"sub-channel {ident}: {error}") from error
+
     def audio_settings(self) -> list:
-        """The aac: and mp2: sources as they are set, addresses included: SYNWAVE-SERVER shows those to who may configure."""
+        """The aac:, mp2: and packets sources as they are set, addresses included: SYNWAVE-SERVER shows those to who may
+        configure."""
         chosen = {item["subchannel"] for item in self.chosen or []}
-        return [{"subchannel": ident, "codec": source.codec, "input": source.value,
+        packets = [{"subchannel": ident, "codec": "packets", "chosen": ident in chosen,
+                    "packets": [{"address": address, "input": value} for (of, address), value
+                                in sorted(self.packets_written.items()) if of == ident]}
+                   for ident, (kind, _) in self.sources.items() if kind == "packets"]
+        audio = [{"subchannel": ident, "codec": source.codec, "input": source.value,
                  "channel_mode": self.channel_modes.get(ident), "sbr": self.sbr.get(ident) == "on",
                  "silence_after_s": self.silence_after.get(ident), "tls_verify": source.tls_verify,
                  "chosen": ident in chosen,
                  **({"psy_model": self.psy_models[ident]} if ident in self.psy_models else {}),
                  **({"resample": self.resample[ident]} if ident in self.resample else {}),
-                 **({"input_rate": self.input_rates[ident]} if ident in self.input_rates else {})}
+                 **({"input_rate": self.input_rates[ident]} if ident in self.input_rates else {}),
+                 **({"input_backup": self.backups[ident].value} if ident in self.backups else {}),
+                 **{name: values[ident] for name, values in self.backup_times.items() if ident in values}}
                 for ident, source in sorted((ident, source) for ident, (kind, source) in self.sources.items()
                                             if kind in chain_audio.CODECS)]
+        return sorted(audio + packets, key=lambda item: item["subchannel"])
 
     def source(self, where: str, value: str):
         if value in ("silence", "none", "packets"):
@@ -343,7 +403,8 @@ class Config:
         self.sub_channels = multiplex_sub_channels(text)
         self.ensemble = multiplex_ensemble(text)
         named = (set(self.sources) | {ident for ident, _ in self.packet_lines} | set(self.pad_files) | set(self.slides_dirs) | set(self.channel_modes) | set(self.sbr)
-                 | set(self.silence_after) | set(self.psy_models) | set(self.resample) | set(self.input_rates))
+                 | set(self.silence_after) | set(self.psy_models) | set(self.resample) | set(self.input_rates)
+                 | set(self.backups) | {ident for values in self.backup_times.values() for ident in values})
         for ident in sorted(named):
             if ident not in self.sub_channels:
                 raise ConfigError(f"sub-channel {ident} is not in the multiplex configuration")
@@ -368,6 +429,11 @@ class Config:
                 raise ConfigError(f"silence_after_s.{ident} goes with source.{ident} = aac: or mp2:")
             if ident in self.psy_models and kind not in chain_audio.CODECS:
                 raise ConfigError(f"psy_model.{ident} goes with source.{ident} = aac: or mp2:")
+            for name, values in self.backup_times.items():
+                if ident in values and kind not in chain_audio.CODECS:
+                    raise ConfigError(f"{name}.{ident} goes with source.{ident} = aac: or mp2:")
+                if ident in values and name.startswith("backup_") and ident not in self.backups:
+                    raise ConfigError(f"{name}.{ident} goes with input_backup.{ident}")
             source = self.sources.get(ident, ("none", None))[1]
             from_file = kind in chain_audio.CODECS and source.kind == "file"
             if ident in self.resample and not from_file:
@@ -442,11 +508,16 @@ class Config:
         if kind in chain_audio.CODECS:
             try:
                 lines += name.encoder_lines(ident, run)
+                if ident in self.backups:
+                    lines += self.backups[ident].backup_lines(ident, run, lines)
             except (chain_audio.AudioError, OSError) as error:
                 raise ConfigError(f"source.{ident}: {error}") from error
         levels = self.levels_file(ident)
         if levels is not None:
             lines += [f"levels_file = {levels}", f"levels_interval_ms = {self.numbers['levels_interval_ms']}"]
+        for name, values in self.backup_times.items():
+            if ident in values:
+                lines.append(f"{name if name == 'stereo_alarm_after_s' else 'dab_input_' + name} = {values[ident]}")
         if ident in self.psy_models:
             lines.append(f"psy_model = {self.psy_models[ident]}")
         if ident in self.sbr:
@@ -880,7 +951,10 @@ class Applier:
         except ConfigError as error:
             config, problem = None, str(error)
         for item in sources or []:  # what is told is seen by every reader, the addresses are not
-            problem = problem.replace(item["input"], "the input")
+            named = [item.get("input"), item.get("input_backup")] + [line["input"] for line in item.get("packets", [])]
+            for value in named:
+                if value:
+                    problem = problem.replace(value, "the input")
         return (None, self.clean(problem)) if problem else (config, "")
 
     def startup(self) -> Config:

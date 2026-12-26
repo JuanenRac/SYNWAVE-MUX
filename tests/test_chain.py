@@ -317,7 +317,9 @@ class AudioSourceTest(Bench):
                        {"input": "file:one.wav"}, {"input": "https://radio.example/a"}):
             with self.subTest(change=change), self.assertRaises(chain.chain_audio.AudioError):
                 chain.chain_audio.parse_chosen([{**good, **change}])
-        self.assertEqual(tuple(chain.chain_audio.OPTIONAL_FIELDS), ("psy_model", "resample", "input_rate"))
+        self.assertEqual(tuple(chain.chain_audio.OPTIONAL_FIELDS),
+                         ("psy_model", "resample", "input_rate", "test_input", "input_backup", "stereo_alarm_after_s",
+                          "packets"))
 
     def test_the_meters_are_written_apart_and_more_often(self):
         config = self.config("source.1 = aac:file:native.wav")
@@ -525,6 +527,89 @@ class ApplyTest(Bench):
         again = chain.Applier(config)
         self.assertEqual(again.startup().ensemble["label"], "By Hand")
         self.assertFalse(again.report()["can_revert"])
+
+
+class FurtherSourcesTest(Bench):
+    """Test signals, a backup input, the stereo alarm and packet data, from the settings file and from the apply file."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(chain.chain_audio, "which", lambda program: f"/usr/bin/{program}")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        (self.folder / "audio" / "slides").mkdir(parents=True)
+        wav(self.folder / "audio" / "one.wav")
+        wav(self.folder / "audio" / "tape.wav", rate=44100)
+
+    def test_nothing_is_on_unless_written(self):
+        config = self.config("source.1 = aac:file:audio/one.wav")
+        text = config.encoder_text(1, self.folder / "run")
+        for key in ("dab_input_backup", "stereo_alarm_after_s", "test:"):
+            self.assertNotIn(key, text)
+        self.assertNotIn("input_backup", config.audio_settings()[0])
+
+    def test_written_in_the_settings_file(self):
+        config = self.config("source.1 = aac:test:tone:400", "input_backup.1 = file:audio/tape.wav",
+                             "backup_after_s.1 = 3", "backup_return_s.1 = 0", "stereo_alarm_after_s.1 = 20")
+        text = config.encoder_text(1, self.folder / "run")
+        for line in ("dab_input = test:tone:400\n", "dab_input_backup = command:exec ffmpeg ", "audio_1_backup.wav ",
+                     "dab_input_format = s16\n", "dab_input_channels = 2\n", "dab_input_backup_after_s = 3\n",
+                     "dab_input_backup_return_s = 0\n", "stereo_alarm_after_s = 20\n"):
+            self.assertIn(line, text)
+        self.assertEqual(config.audio_settings()[0]["input_backup"], "file:audio/tape.wav")
+        for lines, words in ((("source.1 = silence", "input_backup.1 = test:noise"), "goes with source"),
+                             (("source.1 = aac:test:noise", "backup_after_s.1 = 3"), "goes with input_backup"),
+                             (("source.1 = aac:test:noise", "backup_after_s.1 = 0"), "must be from"),
+                             (("source.1 = aac:test:tone:5",), "test: is followed"),
+                             (("source.1 = silence", "stereo_alarm_after_s.1 = 5"), "goes with source")):
+            with self.subTest(lines=lines), self.assertRaisesRegex(chain.ConfigError, words):
+                self.config(*lines)
+
+    def test_taken_from_the_apply_file(self):
+        parse = chain.chain_audio.parse_chosen
+        audio = {"subchannel": 1, "codec": "aac", "input": "test:channels", "input_backup": "file:one.wav",
+                 "backup_after_s": 4, "backup_return_s": 2, "stereo_alarm_after_s": 30}
+        data = {"subchannel": 5, "codec": "packets",
+                "packets": [{"address": 2, "input": "udp:127.0.0.1:9130"}, {"address": 1, "input": "dir:slides"}]}
+        self.assertEqual(parse([audio]), [audio])
+        self.assertEqual([line["address"] for line in parse([data])[0]["packets"]], [1, 2])
+        for wrong in ({**audio, "backup_after_s": 0}, {**audio, "input_backup": "file:../x"}, {**audio, "input": "test:hum"},
+                      {key: value for key, value in audio.items() if key != "input_backup"}, {**data, "input": "test:noise"},
+                      {**data, "packets": []}, {**data, "packets": [{"address": 0, "input": "dir:slides"}]},
+                      {**data, "packets": [{"address": 1, "input": "dir:/etc"}]},
+                      {**data, "packets": [{"address": 1, "input": "udp:name:9"}]},
+                      {**data, "packets": data["packets"] + data["packets"]}):
+            with self.subTest(wrong=wrong), self.assertRaises(chain.chain_audio.AudioError):
+                parse([wrong])
+        (self.folder / "multiplex.conf").write_text(
+            MULTIPLEX.replace("component = 5 dab\n", "component = 5 packet\n"), encoding="utf-8")
+        self.config("source.1 = silence", "audio_dir = audio")
+        config = chain.Config(self.folder / "chain.conf", sources_override=parse([audio, data]))
+        text = config.encoder_text(1, self.folder / "run")
+        self.assertIn(f"dab_input_backup = file:{self.folder / 'audio' / 'one.wav'}\n", text)
+        mux = config.mux_text(self.folder)
+        self.assertIn(f"packet.5.1 = dir:{self.folder / 'audio' / 'slides'}\n", mux)
+        self.assertIn("packet.5.2 = udp:127.0.0.1:9130\n", mux)
+        first, second = config.audio_settings()
+        self.assertEqual(first, {**audio, "channel_mode": None, "sbr": False, "silence_after_s": None,
+                                 "tls_verify": True, "chosen": True})
+        self.assertEqual(second, {**parse([data])[0], "chosen": True})
+        with self.assertRaisesRegex(chain.ConfigError, "no such folder"):
+            chain.Config(self.folder / "chain.conf", sources_override=parse(
+                [{**data, "packets": [{"address": 1, "input": "dir:missing"}]}]))
+
+    def test_the_backup_is_told(self):
+        source = chain.chain_audio.AudioSource("aac", "test:sweep", self.folder)
+        self.assertEqual(source.kind, "test")
+        watch = chain.chain_audio.Watch(1, source, 0.0)
+        status = {"frames": 9, "dab": {"input": {"restarts": 0, "starved_frames": 0,
+                                                "backup": {"kind": "file", "active": True, "switches": 2}},
+                                       "level": {"stereo_fault": "out_of_phase"}}}
+        report = watch.report(status)
+        self.assertEqual(report["backup"], {"active": True, "switches": 2})
+        self.assertEqual(report["level"]["stereo_fault"], "out_of_phase")
+        del status["dab"]["input"]["backup"]
+        self.assertNotIn("backup", watch.report(status))
 
 
 class ChosenSourcesTest(Bench):
