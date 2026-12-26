@@ -182,8 +182,9 @@ def modes(options, folder: Path) -> None:
             read = subprocess.run([options.etisnoop, "-i", f"m{mode}.eti"], cwd=folder, capture_output=True, text=True,
                                   errors="replace", timeout=60)
             text = read.stdout + read.stderr
-            wrong = [line for line in text.splitlines() if "CRC mismatch" in line or "CRC Mismatch" in line or "Error" in line]
-            if read.returncode or "Radio One" not in text or wrong:
+            # etisnoop writes "Mismatch: ..." beside a CRC that is wrong (header, FIB or end of frame).
+            wrong = [line.strip() for line in text.splitlines() if "mismatch" in line.lower()]
+            if read.returncode or 'Label="Radio One"' not in text or wrong:
                 fail(f"etisnoop, mode {mode}: {read.returncode} {wrong[:5]} {text[-600:]}")
             print(f"etisnoop reads mode {mode}")
         if mode == 3:
