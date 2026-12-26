@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.1.1] - Third party encoders, delivery options, DAB modes and remote orders
+
 ### Added
 
 - `synwave-muxd` and `synwave-ediforward`: a PFT destination can spread the fragments of each packet over up to 144 ms (`spread=`), so that a burst of losses is made up for, and set its datagram size and PFT addresses (`mtu=`, `source=`, `dest=`). Off unless written.
