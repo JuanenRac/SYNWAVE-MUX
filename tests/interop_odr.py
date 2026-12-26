@@ -295,7 +295,8 @@ def clock(folder: Path) -> None:
                           ("clock_ours.eti", [OPTIONS.muxd, "--config", str(folder / "clock.conf")])):
         before = time.time()
         subprocess.run(command, cwd=folder, check=True, timeout=60, capture_output=True)
-        times = mnsc_seconds(folder / name)
+        # The first group of a run may be one the program had not filled yet.
+        times = mnsc_seconds(folder / name)[1:]
         steps = sorted({b - a for a, b in zip(times, times[1:])})
         if len(times) < 20 or abs(times[0] - before) > 20 or not set(steps) <= {0, 1}:
             fail(f"MNSC of {name}: {len(times)} times, first {times[:1]} at {before:.0f}, steps {steps}")
