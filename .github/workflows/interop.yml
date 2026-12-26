@@ -23,6 +23,30 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  modulator:
+    name: Modulator model against the reference DAB modulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out the reference modulator of SYNWAVE-RF
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: JuanenRac/SYNWAVE-RF
+          ref: bc9bb6f08d745fe4ff3aeb1cad740e559df175cd
+          path: interop-deps/rf
+          persist-credentials: false
+
+      - name: Build and compare
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSYNWAVE_DABMOD_REFERENCE="$PWD/interop-deps/rf"
+          cmake --build build --target test_reference_modulator
+          ctest --test-dir build -R reference_modulator --output-on-failure
+
   edi-and-eti:
     name: ODR-DabMux, ODR-DabMod and etisnoop
     runs-on: ubuntu-24.04
