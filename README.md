@@ -26,7 +26,7 @@ GPL-3.0-or-later - see LICENSE
 <p align="center">
   <img src="https://img.shields.io/badge/License-GPL%203.0--or--later-D90429.svg" alt="GPL-3.0-or-later">
   <img src="https://img.shields.io/badge/Language-C%2B%2B20-5E656E.svg" alt="Language: C++20">
-  <img src="https://img.shields.io/badge/Version-0.1.1-D90429.svg" alt="Version: 0.1.1">
+  <img src="https://img.shields.io/badge/Version-0.1.2-D90429.svg" alt="Version: 0.1.2">
   <img src="https://img.shields.io/badge/Maturity-scaffolding-0B0B0D.svg" alt="Maturity: scaffolding">
 </p>
 
@@ -40,7 +40,7 @@ GPL-3.0-or-later - see LICENSE
 
 | | |
 |---|---|
-| Version | `0.1.1` |
+| Version | `0.1.2` |
 | Maturity | Scaffolding |
 | Stack | C++20 |
 | Target | Linux on the compute module |
@@ -87,13 +87,13 @@ The DETI item follows ETSI TS 102 693 (figure 6): flags and frame count (FCTH mo
 
 ### Fast Information Channel
 
-`include/synwave/fic.hpp` makes the FIC of a DAB ensemble in transmission mode I from a list of sub-channels and services (ETSI EN 300 401): 30 bytes of FIGs and a CRC in each FIB, three FIBs for each 24 ms. `Carousel::next` gives the 96 bytes of the next CIF: FIG 0/0 first in every fourth one, the whole of FIG 0/1 and FIG 0/2 in every 96 ms, and the labels (FIG 1/0 and FIG 1/1) in the room that is left, each at least once a second. Audio in stream mode only, with equal error protection of sets A and B or, for DAB audio, unequal error protection (`include/synwave/uep.hpp`, tables 8 and 15), and 16-bit service identifiers. Packet components with 32-bit service identifiers, service linking, frequency information and extended labels (FIG 2) are signalled too (`docs/SIGNALLING.md`); the packets themselves are not made here. Date and time, country, language, programme type, announcements and slideshow signalling are optional (see `docs/RUNNING.md`). It makes bytes on a host.
+`include/synwave/fic.hpp` makes the FIC of a DAB ensemble in transmission modes I to IV from a list of sub-channels and services (ETSI EN 300 401): 30 bytes of FIGs and a CRC in each FIB, three FIBs for each 24 ms. `Carousel::next` gives the 96 bytes of the next CIF: FIG 0/0 first in every fourth one, the whole of FIG 0/1 and FIG 0/2 in every 96 ms, and the labels (FIG 1/0 and FIG 1/1) in the room that is left, each at least once a second. Audio in stream mode only, with equal error protection of sets A and B or, for DAB audio, unequal error protection (`include/synwave/uep.hpp`, tables 8 and 15), and 16-bit service identifiers. Packet components with 32-bit service identifiers, service linking, frequency information and extended labels (FIG 2) are signalled too (`docs/SIGNALLING.md`); the packets themselves are not made here. Date and time, country, language, programme type, announcements and slideshow signalling are optional (see `docs/RUNNING.md`). It makes bytes on a host.
 
 ### Multiplex, ETI and EDI output
 
 `include/synwave/multiplex.hpp` joins the FIC with the main service channel: every 24 ms `Multiplexer::next` gives one logical frame with the 96 bytes of FIC and, for each sub-channel, the next bit rate times 3 bytes of the data pushed into it (for DAB+, the super frames of the encoder). A sub-channel without a whole frame sends zeros and counts an underrun; its queue is limited. `write_eti_ni` writes the frame as ETI(NI) (ETSI ETS 300 799): sync word, frame characterisation, stream characterisation, header CRC, main stream and its CRC, padded to 6144 bytes, with a time stamp when the frame has a time. `read_eti_ni` checks all of that and is used by the tests.
 
-`include/synwave/edi_out.hpp` writes the same frame as an AF packet with a DETI item and one `est<n>` item for each stream (ETSI TS 102 693), which the EDI input reader accepts. Mode I only; the time stamps have not been tried in a single-frequency network.
+`include/synwave/edi_out.hpp` writes the same frame as an AF packet with a DETI item and one `est<n>` item for each stream (ETSI TS 102 693), which the EDI input reader accepts. All four transmission modes are written; the time stamps have not been tried in a single-frequency network.
 
 ### PFT layer and UDP
 
