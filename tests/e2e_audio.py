@@ -310,6 +310,30 @@ def main() -> None:
                           "a certificate that is not trusted was accepted")
         print("a certificate that nobody vouches for is refused")
         stop(process)
+
+        # A test signal, a backup that takes over from a silent file, and the alarm of a side that is silent.
+        for name, loud in (("silent.wav", 0), ("left.wav", 12000)):
+            with wave.open(str(folder / name), "wb") as sound:
+                sound.setparams((2, 2, RATE, 0, "NONE", "not compressed"))
+                pair = array.array("h")
+                for n in range(RATE):
+                    pair.extend((loud if n % 48 < 24 else -loud, 0))
+                sound.writeframes(pair.tobytes())
+        changed = ("source.1 ", "source.2 ", "source.3 ", "tls_verify")
+        further = [line for line in lines if not line.startswith(changed)]
+        further += ["source.1 = aac:file:silent.wav", "input_backup.1 = test:tone", "backup_after_s.1 = 2",
+                    "source.2 = aac:file:left.wav", "stereo_alarm_after_s.2 = 2", "source.3 = aac:test:sweep"]
+        (folder / "chain.conf").write_text("\n".join(further) + "\n", encoding="utf-8")
+        process = start()
+
+        def told(found) -> bool:
+            by_id = {item["subchannel"]: item["audio"] for item in found["sources"]}
+            return (by_id[1].get("backup", {}).get("active") is True and by_id[1]["state"] == "ok"
+                    and (by_id[2]["level"] or {}).get("stereo_fault") == "right_silent" and by_id[3]["state"] == "ok")
+
+        wait_for(folder, told, "the backup, the stereo alarm or the test signal is not told")
+        print("a backup input took over, a silent side is told and a test signal is coded")
+        stop(process)
     finally:
         if process.poll() is None:  # ended in order, so that it takes its programs with it
             process.terminate()
