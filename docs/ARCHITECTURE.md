@@ -28,7 +28,7 @@ FM only, one carrier, no power amplifier. SYNWAVE-MUX builds the FM composite (M
 - `include/synwave/edi_synth.hpp` generates synthetic frames (valid ones from a few parameters, and the building blocks to break them in a chosen way) and a seeded random generator for the fuzz-style tests.
 - All limits come from a configuration text, see `docs/examples/edi.conf`.
 
-The DETI item follows ETSI TS 102 693 (figure 6): flags and frame count (FCTH modulo 20, FCT modulo 250), STAT, MID, FP, MNSC, then the optional time stamp (8 bytes), FIC (96 bytes, 128 in mode III, as MID says) and RFUD (3 bytes). The optional items `info`, `nasc` and `frpd` are accepted and not used. Nothing here has seen a real EDI source or run on SYNWAVE hardware. No audio codec is involved: the audio arrives already coded.
+The DETI item follows ETSI TS 102 693 (figure 6): flags and frame count (FCTH modulo 20, FCT modulo 250), STAT, MID, FP, MNSC, then the optional time stamp (8 bytes), FIC (96 bytes, 128 in mode III, as MID says) and RFUD (3 bytes). The optional items `info`, `nasc` and `frpd` are accepted and not used. The EDI source it has been tried against is software (ODR-DabMux), and nothing here has run on SYNWAVE hardware. No audio codec is involved: the audio arrives already coded.
 
 ## Fast Information Channel
 

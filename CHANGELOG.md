@@ -4,8 +4,6 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
-## [0.0.9] - Own loudness leveller and the full list of station languages
-
 ### Added
 
 - `synwave-muxd`: with `reconfiguration = on` (off by default) a change of the sub-channels or services is announced in FIG 0/0, with the configuration to come sent ahead as the next one, and made without stopping.
@@ -13,7 +11,20 @@ All notable changes to this project are documented here.
 - `synwave-muxd`: packet mode data (`input.N = packets`) from data groups of a folder or a UDP port, with padding and the Reed-Solomon FEC of `fec_scheme = 1`.
 - Transmission modes I to IV (`mode` in `[ensemble]`): FIC, ETI and EDI.
 - `synwave-muxd`: a TCP destination can keep what is made during a cut (`hold=` in `destination.N`) and send it after.
-- `tests/interop_odr.py` and the workflow `Interop`: EDI with PFT and FEC from ODR-DabMux to the multiplexer and from the multiplexer to ODR-DabMod with a fragment of every packet lost, the four modes in ODR-DabMod, and the encoder ODR-AudioEnc over ZeroMQ and EDI.
+- `tests/interop_odr.py` and the workflow `Interop`: EDI with PFT and FEC from ODR-DabMux to the multiplexer and from the multiplexer to ODR-DabMod with PFT fragments lost on the way, modes I, II and IV in ODR-DabMod, and the encoder ODR-AudioEnc over ZeroMQ and EDI.
+
+### Fixed
+
+- EDI input: a TAG packet padded with zeros to a multiple of 8 bytes, as ODR-DabMux sends it, was refused as truncated (the multiplexer, the forwarder and the DAB signal engine).
+
+### Performance
+
+- Less processor time in the multiplexer: table driven CRC and Reed-Solomon, sub-channel queues without copies byte by byte, and fewer wake-ups while waiting for a frame.
+
+## [0.0.9] - Own loudness leveller and the full list of station languages
+
+### Added
+
 - Streaming stations: our own loudness leveller, towards -23 LUFS with a true peak limit of -2 dBTP. It runs inside the service (the library `libsynwave-leveller.so`, built by the installer), looks 400 ms ahead, does not amplify silence and takes a small part of the processor time of the loudnorm filter of ffmpeg.
 - Streaming stations: the leveller is chosen for the service (`leveller` in the settings file or `PUT /leveller`) and for each station (field `leveller`): `synwave` or `loudnorm`. `GET /status` answers `leveller`, `levellers`, `loudness_target` and `leveller_in_use` of each station.
 - Streaming stations: when our leveller is not installed, loudnorm takes over and the station has the alarm `LEVELLER_FALLBACK`; `leveller_fallback = off` leaves the loudness as it is instead.
@@ -25,10 +36,6 @@ All notable changes to this project are documented here.
 - Streaming stations: **writing ETI and EDI to files is off as shipped** (it was on). The live outputs over TCP and UDP are unchanged. An installation that needs the files and has not chosen them with `PUT /files` turns them on with that request or with `write_eti_file = on` and `write_edi_file = on`.
 - DAB chain: the example settings no longer write ETI and EDI files unless their lines are uncommented.
 - Streaming stations: the audio that goes to the encoder is copied once less.
-
-### Performance
-
-- Less processor time in the multiplexer: table driven CRC and Reed-Solomon, sub-channel queues without copies byte by byte, and fewer wake-ups while waiting for a frame.
 
 ## [0.0.8] - Encoder choice of each station with our own by default and lower processor use
 

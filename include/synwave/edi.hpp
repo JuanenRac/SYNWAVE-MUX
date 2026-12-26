@@ -5,6 +5,7 @@
 // =============================================================================
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -339,6 +340,11 @@ inline ReadResult read_frame(const EdiConfig& config, const std::uint8_t* data, 
     bool seen_ptr = false;
     while (offset < payload) {
         if (payload - offset < kTagHeaderBytes) {
+            // A TAG packet may end in up to 7 zero bytes that bring it to a multiple of 8 (TS 102 821 clause 5.1), as
+            // ODR-DabMux sends it.
+            if (std::all_of(tags + offset, tags + payload, [](std::uint8_t byte) { return byte == 0; })) {
+                break;
+            }
             return reject(Error::TagTruncated);
         }
         const std::uint8_t* name = tags + offset;

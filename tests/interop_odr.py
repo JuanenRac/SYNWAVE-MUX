@@ -9,8 +9,11 @@
 
 1. ODR-DabMux sends EDI in PFT fragments with Reed-Solomon; a relay here drops one fragment of every packet; synwave-muxd
    takes a sub-channel from it, and the bytes in its ETI are those of the file ODR-DabMux read.
-2. synwave-muxd sends the same way, through the same relay, to ODR-DabMod, which has to make I/Q from it.
-3. etisnoop reads the ETI of synwave-muxd in the four transmission modes and ODR-DabMod modulates each.
+2. synwave-muxd sends the same way to ODR-DabMod, which has to make I/Q from it. The relay drops one fragment of one
+   packet in fifty here: ODR-DabMod 2.6.0 falls behind when every packet has to be repaired, also with ODR-DabMux.
+3. etisnoop reads the ETI of synwave-muxd in the four transmission modes and ODR-DabMod modulates I, II and IV. Its
+   release 2.6.0 expects the wrong length of FIC in mode III (four FIBs a frame there) and ODR-DabMux 4.4.1 cannot
+   produce that mode at all, so mode III has no modulator check here.
 
     python3 tests/interop_odr.py --muxd M [--odr-dabmux P] [--odr-dabmod P] [--etisnoop P]
 """
@@ -38,10 +41,11 @@ def fail(message: str) -> None:
 
 
 class Relay(threading.Thread):
-    """Passes UDP datagrams on and drops the second PFT fragment of every packet."""
+    """Passes UDP datagrams on and drops the second PFT fragment of one packet in `every`."""
 
-    def __init__(self, listen: int, target: int) -> None:
+    def __init__(self, listen: int, target: int, every: int = 1) -> None:
         super().__init__(daemon=True)
+        self.every = every
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 22)
         self.socket.bind(("127.0.0.1", listen))
@@ -54,7 +58,9 @@ class Relay(threading.Thread):
         while True:
             try:
                 data = self.socket.recv(65536)
-                if data[:2] == b"PF" and int.from_bytes(data[4:7], "big") == 1:
+                # Sync "PF", then the sequence number of the packet (2 bytes) and the index of the fragment (3 bytes).
+                if (data[:2] == b"PF" and int.from_bytes(data[4:7], "big") == 1
+                        and int.from_bytes(data[2:4], "big") % self.every == 0):
                     self.dropped += 1
                     continue
                 out.sendto(data, self.target)
@@ -147,7 +153,7 @@ def to_odr(options, folder: Path) -> None:
                                        "[fileoutput]\nfilename=odr.iq\n", encoding="utf-8")
     (folder / "give.conf").write_text("multiplex_file = multiplex.conf\ndestination.1 = udp:127.0.0.1:12101 pft fec=2\n"
                                       "destination.1.enabled = on\n", encoding="utf-8")
-    relay = Relay(12101, 12102)
+    relay = Relay(12101, 12102, 50)
     with open(folder / "dabmod.log", "w", encoding="utf-8") as log:
         mod = subprocess.Popen([options.odr_dabmod, "dabmod.ini"], cwd=folder, stdout=log, stderr=log)
         time.sleep(1)
@@ -161,7 +167,7 @@ def to_odr(options, folder: Path) -> None:
     log_text = (folder / "dabmod.log").read_text(encoding="utf-8", errors="replace")
     print(log_text[-1200:])
     # A transmission frame of 96 ms is 196608 samples of 8 bytes; four seconds of them are a good run of eight.
-    if relay.dropped < 250 or size < 40 * 196608 * 8:
+    if relay.dropped < 5 or size < 40 * 196608 * 8:
         fail(f"ODR-DabMod made {size} bytes of I/Q with {relay.dropped} fragments dropped")
     print(f"synwave-muxd to ODR-DabMod: {size} bytes of I/Q with {relay.dropped} fragments dropped")
 
@@ -180,6 +186,8 @@ def modes(options, folder: Path) -> None:
             if read.returncode or "Radio One" not in text or wrong:
                 fail(f"etisnoop, mode {mode}: {read.returncode} {wrong[:5]} {text[-600:]}")
             print(f"etisnoop reads mode {mode}")
+        if mode == 3:
+            continue
         mod = subprocess.run([options.odr_dabmod, f"m{mode}.eti", "-f", f"m{mode}.iq", "-r", "2048000"], cwd=folder,
                              capture_output=True, text=True, errors="replace", timeout=120)
         size = (folder / f"m{mode}.iq").stat().st_size if (folder / f"m{mode}.iq").exists() else 0
