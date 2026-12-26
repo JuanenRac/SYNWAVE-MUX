@@ -74,6 +74,17 @@ int addresses() {
         CHECK(!udp::resolve(wrong, 5, found));
     }
     CHECK(udp::bare_address("239.1.2.3@127.0.0.1") == "239.1.2.3" && udp::bare_address("ff15::1%2") == "ff15::1");
+    CHECK(udp::resolve("232.1.2.3~10.0.0.9", 5, found) && found.multicast && found.source_specific);
+    CHECK(udp::resolve("232.1.2.3@192.168.1.5~10.0.0.9", 5, found) && found.source_specific);
+    CHECK(udp::resolve("ff35::1%3~fd00::2", 5, found) && found.source_specific && found.interface6 == 3);
+    CHECK(udp::resolve("239.1.2.3", 5, found) && !found.source_specific);
+    for (const char* wrong : {"10.0.0.1~10.0.0.9", "232.1.2.3~", "232.1.2.3~232.1.2.4", "232.1.2.3~0.0.0.0",
+                              "232.1.2.3~fd00::2", "ff35::1~10.0.0.9", "ff35::1~::", "ff35::1~ff35::2",
+                              "232.1.2.3~10.0.0.9~10.0.0.8"}) {
+        CHECK(!udp::resolve(wrong, 5, found));
+    }
+    CHECK(udp::bare_address("232.1.2.3~10.0.0.9") == "232.1.2.3");
+    CHECK(udp::split_endpoint("[ff35::1~fd00::2]:5", address, port) && address == "ff35::1~fd00::2");
     return 0;
 }
 
@@ -125,6 +136,18 @@ int ipv6() {
     return 0;
 }
 
+// Only the named sender is heard: what comes from the loopback address arrives where that sender is written, not elsewhere.
+int source_specific() {
+    net::UdpSource wanted;
+    CHECK(wanted.open("232.255.83.78@127.0.0.1~127.0.0.1", 0) && wanted.port() != 0);
+    net::UdpSource other;
+    CHECK(other.open("232.255.83.78@127.0.0.1~127.0.0.2", wanted.port()));
+    CHECK(send_to("232.255.83.78@127.0.0.1", wanted.port(), {6}));
+    CHECK(arrives(wanted, {6}));
+    CHECK(!arrives(other, {6}));
+    return 0;
+}
+
 int multicast() {
     net::UdpSource first;
     CHECK(first.open("239.255.83.77@127.0.0.1", 0) && first.port() != 0);
@@ -145,5 +168,6 @@ int main() {
     CHECK(settings() == 0);
     CHECK(ipv6() == 0);
     CHECK(multicast() == 0);
+    CHECK(source_specific() == 0);
     return 0;
 }

@@ -77,22 +77,27 @@ inline bool endpoint(const std::string& address, std::uint32_t port, sockaddr_in
 
 // The address of an input: numeric IPv4 or IPv6, with port. A multicast address may name the interface that joins the
 // group: "239.1.2.3@192.168.1.5" (the address of the interface) and "ff15::1%eth0" (its name or number; a number only on
-// Windows). The same "%" gives the interface of a link-local IPv6 address.
+// Windows). The same "%" gives the interface of a link-local IPv6 address. "~" after all that names the one sender whose
+// datagrams are wanted (source-specific multicast): "232.1.2.3~10.0.0.9", "ff35::1%eth0~fd00::2".
 struct Address {
     sockaddr_storage store{};
     socklen_t length = 0;
     bool multicast = false;
     in_addr interface4{};  // any, unless written
     unsigned interface6 = 0;
+    bool source_specific = false;
+    sockaddr_storage source{};  // the only sender taken, of the family of the group
 
     int family() const { return store.ss_family; }
     const sockaddr* get() const { return reinterpret_cast<const sockaddr*>(&store); }
 };
 
-inline bool resolve(const std::string& text, std::uint32_t port, Address& out) {
+inline bool resolve(const std::string& written, std::uint32_t port, Address& out) {
     if (port > 65535) {
         return false;
     }
+    const std::size_t tilde = written.find('~');
+    const std::string text = written.substr(0, tilde);
     Address a;
     if (text.find(':') == std::string::npos) {  // IPv4
         const std::size_t at = text.find('@');
@@ -142,6 +147,30 @@ inline bool resolve(const std::string& text, std::uint32_t port, Address& out) {
         std::memcpy(&a.store, &v6, sizeof(v6));
         a.length = sizeof(v6);
     }
+    if (tilde != std::string::npos) {
+        const std::string sender = written.substr(tilde + 1);
+        if (!a.multicast) {
+            return false;
+        }
+        if (a.family() == AF_INET) {
+            sockaddr_in v4{};
+            v4.sin_family = AF_INET;
+            if (inet_pton(AF_INET, sender.c_str(), &v4.sin_addr) != 1 || v4.sin_addr.s_addr == 0 ||
+                (ntohl(v4.sin_addr.s_addr) >> 28) >= 0xEU) {
+                return false;
+            }
+            std::memcpy(&a.source, &v4, sizeof(v4));
+        } else {
+            sockaddr_in6 v6{};
+            v6.sin6_family = AF_INET6;
+            if (inet_pton(AF_INET6, sender.c_str(), &v6.sin6_addr) != 1 || v6.sin6_addr.s6_addr[0] == 0xFF ||
+                IN6_IS_ADDR_UNSPECIFIED(&v6.sin6_addr)) {
+                return false;
+            }
+            std::memcpy(&a.source, &v6, sizeof(v6));
+        }
+        a.source_specific = true;
+    }
     out = a;
     return true;
 }
@@ -173,8 +202,8 @@ inline bool split_endpoint(std::string_view text, std::string& address, std::uin
     return true;
 }
 
-// "239.1.2.3@192.168.1.5" and "ff15::1%2" without the interface.
-inline std::string bare_address(const std::string& address) { return address.substr(0, address.find_first_of("@%")); }
+// "239.1.2.3@192.168.1.5" and "ff15::1%2" without the interface and without the sender of "~".
+inline std::string bare_address(const std::string& address) { return address.substr(0, address.find_first_of("@%~")); }
 
 class Sender {
 public:
