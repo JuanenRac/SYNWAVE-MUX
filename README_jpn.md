@@ -26,7 +26,7 @@ GPL-3.0-or-later - see LICENSE
 <p align="center">
   <img src="https://img.shields.io/badge/License-GPL%203.0--or--later-D90429.svg" alt="GPL-3.0-or-later">
   <img src="https://img.shields.io/badge/Language-C%2B%2B20-5E656E.svg" alt="Language: C++20">
-  <img src="https://img.shields.io/badge/Version-0.0.9-D90429.svg" alt="Version: 0.0.9">
+  <img src="https://img.shields.io/badge/Version-0.1.0-D90429.svg" alt="Version: 0.1.0">
   <img src="https://img.shields.io/badge/Maturity-scaffolding-0B0B0D.svg" alt="Maturity: scaffolding">
 </p>
 
@@ -40,12 +40,12 @@ GPL-3.0-or-later - see LICENSE
 
 | | |
 |---|---|
-| バージョン | `0.0.9` |
+| バージョン | `0.1.0` |
 | 成熟度 | 初期段階 |
 | 技術構成 | C++20 |
 | 対象 | 演算モジュール上の Linux |
 | ライセンス | GPL-3.0-or-later |
-| テスト | 36 (`ctest`) |
+| テスト | 38 (`ctest`) |
 
 ## 📡 これは何か
 
@@ -112,6 +112,8 @@ DETI 項目は ETSI TS 102 693（図 6）に従います。フラグとフレー
 ## 🔧 現時点の内容
 
 計画周波数を FM と DAB の目標帯域と照合する検査、FM コンポジットモデルと基本的な RDS 生成器、EDI 入力リーダー、DAB の FIC 生成器、ETI と EDI を出力するマルチプレクサー、PFT 層、マルチプレックス設定テキスト、チャンネル符号化と OFDM の参照モデルを C++ で備え、ホストでテストします。サービスがマルチプレクサーをファイルやネットワークの入力元につなぎ、タイムスタンプと任意のサービス情報を付けます。マルチプレクサーはパケットコンポーネント、サービスリンク、周波数情報をシグナリングしますが、パケットそのものは作りません。他の機器とのやり取りは行っていません。EDI は 2 つのネットワーク経路に流して入力側で結合することもでき、損失の統計とテスト用の障害注入があります。ホストとループバックアドレスでのみ試しています。単一周波数ネットワークと時刻基準の喪失も、ホスト上でのみシミュレーションします。何も送信しません。DAB サービスでは不均等誤り保護や均等誤り保護のセット B も使えます。転送プログラム（`synwave-ediforward`）は受信した EDI ストリームを UDP と TCP で再送し、FM 信号エンジンはシミュレーションの FPGA 向けにコンポジットのブロックを書き出します。ネットワーク出力はすべて既定で無効です。チェーンサービスは、SYNWAVE-ENCODER のエンコーダーで実際の音声（ファイル、Web ストリーム、サウンドカード、AES67、RTP）を符号化することもでき、Debian 向けのインストーラーがあります。記述しない限りどのソースも有効になりません。送信は行いません。
+
+ストリーミング局の音量は、本プロジェクト独自の軽量なレベラーで整えます（ffmpeg の loudnorm も選べます）。ETI と EDI のファイル書き出しは出荷時オフで、TCP と UDP のライブ出力はそのままです。
 
 ## 📊 プロジェクトの状況
 

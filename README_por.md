@@ -26,7 +26,7 @@ GPL-3.0-or-later - see LICENSE
 <p align="center">
   <img src="https://img.shields.io/badge/License-GPL%203.0--or--later-D90429.svg" alt="GPL-3.0-or-later">
   <img src="https://img.shields.io/badge/Language-C%2B%2B20-5E656E.svg" alt="Language: C++20">
-  <img src="https://img.shields.io/badge/Version-0.0.9-D90429.svg" alt="Version: 0.0.9">
+  <img src="https://img.shields.io/badge/Version-0.1.0-D90429.svg" alt="Version: 0.1.0">
   <img src="https://img.shields.io/badge/Maturity-scaffolding-0B0B0D.svg" alt="Maturity: scaffolding">
 </p>
 
@@ -40,12 +40,12 @@ GPL-3.0-or-later - see LICENSE
 
 | | |
 |---|---|
-| Versão | `0.0.9` |
+| Versão | `0.1.0` |
 | Maturidade | Fase inicial |
 | Tecnologia | C++20 |
 | Destino | Linux no módulo de computação |
 | Licença | GPL-3.0-or-later |
-| Testes | 36 (`ctest`) |
+| Testes | 38 (`ctest`) |
 
 ## 📡 O que é
 
@@ -112,6 +112,8 @@ O `synwave_stations.py` faz um multiplex DAB+ a partir de rádios em streaming, 
 ## 🔧 O que existe hoje
 
 Uma verificação da frequência prevista face às bandas FM e DAB, o modelo do sinal composto FM e o gerador RDS básico, o leitor da entrada EDI, o gerador do FIC DAB, um multiplexador com saídas ETI e EDI, a camada PFT, o texto de configuração do multiplex e um modelo de referência da codificação de canal e do OFDM, em C++, com testes no computador. Um serviço liga o multiplexador às fontes por ficheiro ou rede, com marcas temporais e informação de serviço opcional. O multiplexador sinaliza componentes em pacotes, ligação entre serviços e informação de frequências; não produz os pacotes em si. Nada foi trocado com outros equipamentos. O EDI pode ainda seguir por dois caminhos de rede, reunidos na entrada, com estatísticas de perdas e injeção de falhas para os testes; experimentado apenas no computador e no endereço de loopback. São também simuladas uma rede de frequência única e a perda da referência de tempo, apenas no computador; nada é emitido. Os serviços DAB podem também usar proteção de erros desigual ou o conjunto B da proteção igual. Um reencaminhador (`synwave-ediforward`) volta a enviar por UDP e TCP um fluxo EDI recebido, e um motor de sinal FM escreve blocos de composto para uma FPGA simulada. Todas as saídas de rede estão desligadas por omissão. O serviço da cadeia pode também codificar áudio real (de um ficheiro, um fluxo web, uma placa de som, AES67 ou RTP) com os codificadores do SYNWAVE-ENCODER, e tem um instalador para Debian; nenhuma fonte fica ativa se não for escrita. Nada é transmitido.
+
+As estações em streaming são niveladas por um nivelador de volume leve do próprio projeto (o loudnorm do ffmpeg fica como opção), e a escrita de ETI e EDI em ficheiros vem desligada de origem; as saídas em direto por TCP e UDP mantêm-se.
 
 ## 📊 Estado do projeto
 

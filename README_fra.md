@@ -26,7 +26,7 @@ GPL-3.0-or-later - see LICENSE
 <p align="center">
   <img src="https://img.shields.io/badge/License-GPL%203.0--or--later-D90429.svg" alt="GPL-3.0-or-later">
   <img src="https://img.shields.io/badge/Language-C%2B%2B20-5E656E.svg" alt="Language: C++20">
-  <img src="https://img.shields.io/badge/Version-0.0.9-D90429.svg" alt="Version: 0.0.9">
+  <img src="https://img.shields.io/badge/Version-0.1.0-D90429.svg" alt="Version: 0.1.0">
   <img src="https://img.shields.io/badge/Maturity-scaffolding-0B0B0D.svg" alt="Maturity: scaffolding">
 </p>
 
@@ -40,12 +40,12 @@ GPL-3.0-or-later - see LICENSE
 
 | | |
 |---|---|
-| Version | `0.0.9` |
+| Version | `0.1.0` |
 | Maturité | Phase initiale |
 | Technologies | C++20 |
 | Cible | Linux sur le module de calcul |
 | Licence | GPL-3.0-or-later |
-| Tests | 36 (`ctest`) |
+| Tests | 38 (`ctest`) |
 
 ## 📡 De quoi il s'agit
 
@@ -112,6 +112,8 @@ L'élément DETI suit l'ETSI TS 102 693 (figure 6) : indicateurs et compteur de 
 ## 🔧 Ce qui existe aujourd'hui
 
 Une vérification de la fréquence prévue par rapport aux bandes cibles FM et DAB, le modèle du signal composite FM et le générateur RDS de base, le lecteur d'entrée EDI, le générateur du FIC DAB, un multiplexeur avec sorties ETI et EDI, la couche PFT, le texte de configuration du multiplex et un modèle de référence du codage de canal et de l'OFDM, en C++, avec des tests sur ordinateur. Un service relie le multiplexeur aux sources par fichier ou réseau, avec horodatage et informations de service facultatives. Le multiplexeur signale les composantes en paquets, le chaînage de services et les informations de fréquence ; il ne produit pas les paquets eux-mêmes. Rien n'a été échangé avec d'autres équipements. L'EDI peut aussi passer par deux chemins réseau, réunis à l'entrée, avec statistiques de pertes et injection de fautes pour les tests ; essayé seulement sur ordinateur et par l'adresse de bouclage. Un réseau à fréquence unique et la perte de la référence de temps sont aussi simulés, sur ordinateur seulement ; rien n'est émis. Les services DAB peuvent aussi utiliser une protection inégale contre les erreurs ou le jeu B de la protection égale. Un relais (`synwave-ediforward`) renvoie par UDP et TCP un flux EDI reçu, et un moteur de signal FM écrit des blocs de composite pour un FPGA simulé. Toute sortie réseau est désactivée par défaut. Le service de la chaîne peut aussi coder un son réel (d'un fichier, d'un flux web, d'une carte son, AES67 ou RTP) avec les encodeurs de SYNWAVE-ENCODER, et dispose d'un installateur pour Debian ; aucune source n'est active si elle n'est pas écrite. Rien n'est émis.
+
+Les stations en continu sont nivelées par un niveleur de volume léger propre au projet (loudnorm de ffmpeg reste en option), et l'écriture d'ETI et d'EDI dans des fichiers est désactivée d'origine ; les sorties en direct par TCP et UDP restent.
 
 ## 📊 État du projet
 
